@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import {
   bumpVersion,
   compareVersions,
+  findLatestVersion,
   synchronizeReleaseVersion,
   validateReleaseVersion,
 } from "../scripts/release-version.mjs";
@@ -24,6 +25,16 @@ test("bumps and compares semantic versions", () => {
   assert.ok(compareVersions("1.2.4", "1.2.3") > 0);
   assert.equal(compareVersions("1.2.3", "1.2.3"), 0);
   assert.throws(() => bumpVersion("1.2", "patch"), /Invalid release version/);
+});
+
+test("uses version zero when no release tag exists", () => {
+  const pattern = /^driver-sdk-v(\d+)\.(\d+)\.(\d+)$/;
+
+  assert.equal(findLatestVersion("", pattern), "0.0.0");
+  assert.equal(
+    findLatestVersion("v2.0.0\ndriver-sdk-v0.3.1\n", pattern),
+    "0.3.1",
+  );
 });
 
 test("synchronizes the coordinated release without changing driver-sdk", async () => {

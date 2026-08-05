@@ -35,6 +35,19 @@ export function bumpVersion(version, kind) {
   throw new Error(`Unsupported version bump: ${kind}`);
 }
 
+export function findLatestVersion(tagOutput, pattern) {
+  const matching = tagOutput
+    .split(/\r?\n/)
+    .map((value) => value.trim())
+    .filter((value) => value.length > 0)
+    .filter((value) => pattern.test(value));
+
+  if (matching.length === 0) return "0.0.0";
+
+  const match = matching[0].match(pattern);
+  return `${match[1]}.${match[2]}.${match[3]}`;
+}
+
 export async function synchronizeReleaseVersion(root, version) {
   parseVersion(version);
   const manifests = await Promise.all(

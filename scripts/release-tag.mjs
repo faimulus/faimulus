@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import {
   bumpVersion,
   compareVersions,
+  findLatestVersion,
   parseVersion,
   synchronizeReleaseVersion,
   validateReleaseVersion,
@@ -120,18 +121,7 @@ function findLatestTag(pattern) {
     "--list",
     "--sort=-version:refname",
   ]);
-  const matching = output
-    .split(/\r?\n/)
-    .map((value) => value.trim())
-    .filter((value) => value.length > 0)
-    .filter((value) => pattern.test(value));
-
-  if (matching.length === 0) {
-    return { major: 0, minor: 0, patch: 0 };
-  }
-
-  const match = matching[0].match(pattern);
-  return `${match[1]}.${match[2]}.${match[3]}`;
+  return findLatestVersion(output, pattern);
 }
 
 function run(command, args) {
