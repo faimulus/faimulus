@@ -1,0 +1,19 @@
+{
+  "name": "@faimulus/docs",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "npm run generate:api && vitepress build content",
+    "check": "npm run test && npm run build",
+    "dev": "npm run generate:api && vitepress dev content",
+    "generate:api": "typedoc --options typedoc.json",
+    "test": "npm run generate:api && node --test tests/docs.test.mjs"
+  },
+  "devDependencies": {
+    "typedoc": "^0.28.19",
+    "typedoc-plugin-markdown": "^4.9.0",
+    "typedoc-vitepress-theme": "^1.1.0",
+    "vitepress": "^1.6.4"
+  }
+}

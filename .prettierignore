@@ -1,0 +1,11 @@
+.agents/
+.angular/
+.dzaamek/
+dist/
+**/.vitepress/.temp/
+**/.vitepress/cache/
+**/.vitepress/dist/
+projects/docs/content/reference/typescript/
+node_modules/
+*.tgz
+.env

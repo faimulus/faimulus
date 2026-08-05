@@ -1,0 +1,53 @@
+{
+  "name": "faimulus-workspace",
+  "version": "0.0.0",
+  "private": true,
+  "workspaces": [
+    "projects/*"
+  ],
+  "scripts": {
+    "build": "npm run build:driver-sdk && npm run build:core && npm run build:server && npm run build:docs",
+    "build:driver-sdk": "npm run build -w @faimulus/driver-sdk",
+    "build:core": "npm run build -w @faimulus/core",
+    "build:server": "npm run build -w @faimulus/server",
+    "build:docs": "npm run build -w @faimulus/docs",
+    "check": "npm run check:release-version && npm run lint && npm run format:check && npm run check:cycles && npm run check:driver-sdk && npm run build:driver-sdk && npm run check:core && npm run build:core && npm run check:server && npm run check:docs",
+    "check:release-version": "node ./scripts/release-version.mjs check",
+    "check:cycles": "node ./scripts/check-workspace-cycles.mjs",
+    "check:driver-sdk": "npm run check -w @faimulus/driver-sdk",
+    "check:core": "npm run check -w @faimulus/core",
+    "check:server": "npm run check -w @faimulus/server",
+    "check:docs": "npm run check -w @faimulus/docs",
+    "lint": "eslint . --max-warnings=0",
+    "format": "prettier . --write",
+    "format:check": "prettier . --check",
+    "test": "node --test tests/release-version.test.mjs && npm run test:driver-sdk && npm run test:core && npm run test:server && npm run test:docs",
+    "test:driver-sdk": "npm test -w @faimulus/driver-sdk",
+    "test:core": "npm test -w @faimulus/core",
+    "test:server": "npm test -w @faimulus/server",
+    "test:docs": "npm test -w @faimulus/docs",
+    "dev:server": "node scripts/dev-server.mjs",
+    "dev:docs": "npm run dev -w @faimulus/docs",
+    "generate:docs-api": "npm run generate:api -w @faimulus/docs",
+    "pack:dry-run": "npm run build:driver-sdk && npm pack ./dist/projects/driver-sdk --dry-run",
+    "release:driver-sdk": "node ./scripts/release-tag.mjs driver-sdk",
+    "release:driver-sdk:patch": "npm run release:driver-sdk -- patch",
+    "release:driver-sdk:minor": "npm run release:driver-sdk -- minor",
+    "release:driver-sdk:major": "npm run release:driver-sdk -- major",
+    "release": "node ./scripts/release-tag.mjs application",
+    "release:patch": "npm run release -- patch",
+    "release:minor": "npm run release -- minor",
+    "release:major": "npm run release -- major"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "@types/node": "^24.10.0",
+    "eslint": "^9.39.5",
+    "globals": "^16.5.0",
+    "prettier": "^3.9.5",
+    "tsx": "^4.23.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.63.0",
+    "vitest": "^4.1.10"
+  }
+}

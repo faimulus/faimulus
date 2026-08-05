@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "references": [
+    { "path": "../driver-sdk/tsconfig.build.json" },
+    { "path": "../core/tsconfig.build.json" }
+  ],
+  "compilerOptions": {
+    "composite": true,
+    "rootDir": "src",
+    "outDir": "../../dist/projects/server",
+    "tsBuildInfoFile": "../../dist/projects/server.tsbuildinfo"
+  },
+  "include": ["src/**/*.ts"]
+}

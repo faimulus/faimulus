@@ -1,0 +1,256 @@
+import path from "node:path";
+import Ajv from "ajv";
+import { MemoryCatalog } from "../../memory/catalog";
+import type { MemoryDriverRegistry } from "../../memory/driver";
+import type { Memory } from "@faimulus/driver-sdk";
+import type { MemoryRecord, MemoryRegistryStore } from "./contracts";
+import { loadYaml, type Environment } from "../../utils/yaml";
+
+interface MemoryConfiguration {
+  type: string;
+  description?: string;
+  config: Record<string, unknown>;
+}
+
+const NAME_PATTERN = /^[a-z][a-z0-9_-]{0,62}$/;
+
+/** Persists and retrieves workspace memory registry data. */
+export class WorkspaceMemoryRegistryStore implements MemoryRegistryStore {
+  private constructor(
+    private readonly records: readonly MemoryRecord[],
+    private readonly memoryCatalog: MemoryCatalog,
+  ) {}
+
+  /** Performs the load operation for the workspace memory registry store. */
+  static async load(
+    workspaceRoot: string,
+    drivers: MemoryDriverRegistry,
+    environment: Environment = {},
+  ): Promise<WorkspaceMemoryRegistryStore> {
+    const filename = path.join(workspaceRoot, "config", "memories.yaml");
+    const configurations = parseMemories(
+      await loadYaml(filename, environment),
+      filename,
+    );
+    const ajv = new Ajv({ allErrors: true, strict: false, useDefaults: true });
+    const records: MemoryRecord[] = [];
+    const entries: Array<readonly [string, Memory]> = [];
+    for (const [name, configuration] of configurations) {
+      let definition;
+      try {
+        definition = drivers.get(configuration.type);
+      } catch (error) {
+        invalid(filename, `$.memories.${name}.type`, errorMessage(error));
+      }
+      const effectiveConfig = structuredClone(configuration.config);
+      const validate = ajv.compile(definition!.configSchema);
+      if (!validate(effectiveConfig))
+        invalid(
+          filename,
+          `$.memories.${name}.config`,
+          ajv.errorsText(validate.errors, { dataVar: "config" }),
+        );
+      let memory: Memory;
+      try {
+        memory = await definition!.createMemory(effectiveConfig, {
+          workspaceRoot,
+        });
+        if (memory.kind !== definition!.kind)
+          throw new Error(
+            `Driver returned ${memory.kind} memory instead of ${definition!.kind}`,
+          );
+      } catch (error) {
+        throw new Error(
+          `Unable to initialize workspace memory '${name}': ${redactConfigurationValues(errorMessage(error), effectiveConfig)}`,
+        );
+      }
+      entries.push([name, memory]);
+      records.push({
+        name,
+        type: definition!.type,
+        kind: definition!.kind,
+        supportedScopes: [...definition!.supportedScopes],
+        description: configuration.description,
+        config: publicConfig(effectiveConfig, definition!.configSchema),
+      });
+    }
+    return new WorkspaceMemoryRegistryStore(
+      records,
+      new MemoryCatalog(entries),
+    );
+  }
+
+  /** Returns all entries currently visible to the workspace memory registry store. */
+  async list(): Promise<MemoryRecord[]> {
+    return this.records.map((record) => structuredClone(record));
+  }
+
+  /** Returns the catalog managed by the workspace memory registry store. */
+  catalog(): MemoryCatalog {
+    return this.memoryCatalog;
+  }
+
+  /** Releases resources owned by the workspace memory registry store. */
+  close(): void {}
+}
+
+function parseMemories(
+  value: unknown,
+  filename: string,
+): Map<string, MemoryConfiguration> {
+  const root = requireObject(value, filename, "$", "must be an object");
+  requireKeys(root, ["version", "memories"], filename, "$");
+  if (root.version !== 1) invalid(filename, "$.version", "must equal 1");
+  const memories = requireObject(
+    root.memories,
+    filename,
+    "$.memories",
+    "must be an object",
+  );
+  const result = new Map<string, MemoryConfiguration>();
+  for (const [name, raw] of Object.entries(memories)) {
+    if (!NAME_PATTERN.test(name))
+      invalid(filename, `$.memories.${name}`, "memory name is invalid");
+    const entry = requireObject(
+      raw,
+      filename,
+      `$.memories.${name}`,
+      "must be an object",
+    );
+    requireAllowedKeys(
+      entry,
+      ["type", "description", "config"],
+      filename,
+      `$.memories.${name}`,
+    );
+    requirePresentKeys(
+      entry,
+      ["type", "config"],
+      filename,
+      `$.memories.${name}`,
+    );
+    if (typeof entry.type !== "string" || !entry.type.trim())
+      invalid(
+        filename,
+        `$.memories.${name}.type`,
+        "must be a non-empty string",
+      );
+    if (
+      entry.description !== undefined &&
+      (typeof entry.description !== "string" || !entry.description.trim())
+    )
+      invalid(
+        filename,
+        `$.memories.${name}.description`,
+        "must be a non-empty string",
+      );
+    result.set(name, {
+      type: entry.type,
+      description:
+        typeof entry.description === "string"
+          ? entry.description.trim()
+          : undefined,
+      config: requireObject(
+        entry.config,
+        filename,
+        `$.memories.${name}.config`,
+        "must be an object",
+      ),
+    });
+  }
+  return result;
+}
+
+function requireObject(
+  value: unknown,
+  filename: string,
+  configurationPath: string,
+  message: string,
+): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    invalid(filename, configurationPath, message);
+  return value as Record<string, unknown>;
+}
+
+function requireKeys(
+  value: Record<string, unknown>,
+  keys: readonly string[],
+  filename: string,
+  configurationPath: string,
+): void {
+  requireAllowedKeys(value, keys, filename, configurationPath);
+  requirePresentKeys(value, keys, filename, configurationPath);
+}
+
+function requireAllowedKeys(
+  value: Record<string, unknown>,
+  keys: readonly string[],
+  filename: string,
+  configurationPath: string,
+): void {
+  const allowed = new Set(keys);
+  for (const key of Object.keys(value))
+    if (!allowed.has(key))
+      invalid(filename, `${configurationPath}.${key}`, "is not supported");
+}
+
+function requirePresentKeys(
+  value: Record<string, unknown>,
+  keys: readonly string[],
+  filename: string,
+  configurationPath: string,
+): void {
+  for (const key of keys)
+    if (!(key in value))
+      invalid(filename, `${configurationPath}.${key}`, "is required");
+}
+
+function publicConfig(
+  config: Record<string, unknown>,
+  schema: boolean | Record<string, unknown>,
+): Record<string, unknown> {
+  if (typeof schema === "boolean") return structuredClone(config);
+  const properties =
+    schema.properties && typeof schema.properties === "object"
+      ? (schema.properties as Record<string, unknown>)
+      : {};
+  return Object.fromEntries(
+    Object.entries(config)
+      .filter(([key]) => {
+        const property = properties[key];
+        return !(
+          property &&
+          typeof property === "object" &&
+          (property as Record<string, unknown>).writeOnly === true
+        );
+      })
+      .map(([key, item]) => [key, structuredClone(item)]),
+  );
+}
+
+function redactConfigurationValues(
+  message: string,
+  config: Record<string, unknown>,
+): string {
+  return Object.values(config)
+    .filter((value): value is string => typeof value === "string" && !!value)
+    .sort((left, right) => right.length - left.length)
+    .reduce(
+      (redacted, value) => redacted.replaceAll(value, "[redacted]"),
+      message,
+    );
+}
+
+function invalid(
+  filename: string,
+  configurationPath: string,
+  message: string,
+): never {
+  throw new Error(
+    `Invalid workspace configuration '${filename}' at ${configurationPath}: ${message}`,
+  );
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

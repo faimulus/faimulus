@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="618" height="1206" viewBox="0 0 618 1206" role="img" aria-labelledby="title description">
+  <title id="title">Process chat turn workflow</title>
+  <desc id="description">The process-chat-turn workflow from loading session history through returning the final response.</desc>
+  <defs>
+    <filter id="node-shadow" x="-20%" y="-25%" width="140%" height="160%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#111827" flood-opacity="0.16" />
+    </filter>
+    <marker id="workflow-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#292b7a" />
+    </marker>
+    <style>
+      .edge { fill: none; stroke: #292b7a; stroke-width: 2; marker-end: url(#workflow-arrow); }
+      .route { fill: #121336; font: 700 11px system-ui, sans-serif; paint-order: stroke; stroke: #f3f4f6; stroke-width: 5px; text-anchor: middle; }
+      .card { fill: #f9fafb; stroke-width: 2; filter: url(#node-shadow); }
+      .label { fill: #133528; font: 700 13px system-ui, sans-serif; }
+      .type { fill: #121336; font: 11px system-ui, sans-serif; }
+      .icon { font: 18px system-ui, sans-serif; text-anchor: middle; dominant-baseline: central; }
+      .start-text { fill: #caece0; font: 800 9px system-ui, sans-serif; text-anchor: middle; dominant-baseline: central; }
+    </style>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="617" height="1205" rx="12" fill="#f3f4f6" stroke="#e5e7eb" />
+
+  <g aria-label="Workflow connections">
+    <path class="edge" d="M 159 148 C 159 196, 159 158, 159 206" />
+    <path class="edge" d="M 159 290 C 159 338, 159 300, 159 348" />
+    <path class="edge" d="M 159 432 C 159 480, 159 442, 159 490" />
+    <path class="edge" d="M 159 574 C 159 622, 459 622, 459 574" />
+    <text class="route" x="309" y="602">tool</text>
+    <path class="edge" d="M 459 490 C 459 442, 159 442, 159 490" />
+    <path class="edge" d="M 159 574 C 159 622, 159 584, 159 632" />
+    <text class="route" x="159" y="595">final</text>
+    <path class="edge" d="M 159 716 C 159 764, 159 726, 159 774" />
+    <text class="route" x="159" y="737">final</text>
+    <path class="edge" d="M 159 858 C 159 906, 159 868, 159 916" />
+    <path class="edge" d="M 159 1000 C 159 1048, 159 1010, 159 1058" />
+  </g>
+
+  <g transform="translate(64 64)" aria-label="Memory value read node load-history, start">
+    <rect x="-3" y="-3" width="196" height="90" rx="15" fill="none" stroke="#86d5b8" stroke-width="3" />
+    <rect class="card" width="190" height="84" rx="12" stroke="#a18072" />
+    <rect x="12" y="25" width="34" height="34" rx="8" fill="#ece2e1" />
+    <text class="icon" x="29" y="42" fill="#a18072">&#8657;</text>
+    <text class="label" x="56" y="36">load-history</text>
+    <text class="type" x="56" y="55">Memory value read</text>
+    <rect x="142" y="-9" width="40" height="18" rx="9" fill="#2a795c" />
+    <text class="start-text" x="162" y="0">START</text>
+  </g>
+
+  <g transform="translate(64 206)" aria-label="Memory file read node load-soul">
+    <rect class="card" width="190" height="84" rx="12" stroke="#a18072" />
+    <rect x="12" y="25" width="34" height="34" rx="8" fill="#ece2e1" />
+    <text class="icon" x="29" y="42" fill="#a18072">&#8593;</text>
+    <text class="label" x="56" y="36">load-soul</text>
+    <text class="type" x="56" y="55">Memory file read</text>
+  </g>
+
+  <g transform="translate(64 348)" aria-label="Script node prepare-turn">
+    <rect class="card" width="190" height="84" rx="12" stroke="#369b76" />
+    <rect x="12" y="25" width="34" height="34" rx="8" fill="#deede8" />
+    <text class="icon" x="29" y="42" fill="#369b76">{ }</text>
+    <text class="label" x="56" y="36">prepare-turn</text>
+    <text class="type" x="56" y="55">Script</text>
+  </g>
+
+  <g transform="translate(64 490)" aria-label="Agent request node draft-answer">
+    <rect class="card" width="190" height="84" rx="12" stroke="#9333ea" />
+    <rect x="12" y="25" width="34" height="34" rx="8" fill="#ebdef9" />
+    <text class="icon" x="29" y="42" fill="#9333ea">&#9670;</text>
+    <text class="label" x="56" y="36">draft-answer</text>
+    <text class="type" x="56" y="55">Agent request</text>
+  </g>
+
+  <g transform="translate(364 490)" aria-label="Tool call node draft-answer-tool">
+    <rect class="card" width="190" height="84" rx="12" stroke="#34369d" />
+    <rect x="12" y="25" width="34" height="34" rx="8" fill="#dddef2" />
+    <text class="icon" x="29" y="42" fill="#34369d">&#9874;</text>
+    <text class="label" x="56" y="36">draft-answer-tool</text>
+    <text class="type" x="56" y="55">Tool call</text>
+  </g>
+
+  <g transform="translate(64 632)" aria-label="Agent request node rewrite-with-soul">
+    <rect class="card" width="190" height="84" rx="12" stroke="#9333ea" />
+    <rect x="12" y="25" width="34" height="34" rx="8" fill="#ebdef9" />
+    <text class="icon" x="29" y="42" fill="#9333ea">&#9670;</text>
+    <text class="label" x="56" y="36">rewrite-with-soul</text>
+    <text class="type" x="56" y="55">Agent request</text>
+  </g>
+
+  <g transform="translate(64 774)" aria-label="Script node finalize-turn">
+    <rect class="card" width="190" height="84" rx="12" stroke="#369b76" />
+    <rect x="12" y="25" width="34" height="34" rx="8" fill="#deede8" />
+    <text class="icon" x="29" y="42" fill="#369b76">{ }</text>
+    <text class="label" x="56" y="36">finalize-turn</text>
+    <text class="type" x="56" y="55">Script</text>
+  </g>
+
+  <g transform="translate(64 916)" aria-label="Memory value save node save-history">
+    <rect class="card" width="190" height="84" rx="12" stroke="#a18072" />
+    <rect x="12" y="25" width="34" height="34" rx="8" fill="#ece2e1" />
+    <text class="icon" x="29" y="42" fill="#a18072">&#8659;</text>
+    <text class="label" x="56" y="36">save-history</text>
+    <text class="type" x="56" y="55">Memory value save</text>
+  </g>
+
+  <g transform="translate(64 1058)" aria-label="Script node return-response">
+    <rect class="card" width="190" height="84" rx="12" stroke="#369b76" />
+    <rect x="12" y="25" width="34" height="34" rx="8" fill="#deede8" />
+    <text class="icon" x="29" y="42" fill="#369b76">{ }</text>
+    <text class="label" x="56" y="36">return-response</text>
+    <text class="type" x="56" y="55">Script</text>
+  </g>
+</svg>

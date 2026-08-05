@@ -1,0 +1,42 @@
+{
+  "name": "@faimulus/driver-sdk",
+  "version": "0.0.0",
+  "description": "Implementation-free contracts for Faimulus drivers",
+  "license": "ISC",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/faimulus/faimulus.git",
+    "directory": "projects/driver-sdk"
+  },
+  "bugs": {
+    "url": "https://github.com/faimulus/faimulus/issues"
+  },
+  "homepage": "https://faimulus.github.io/faimulus/",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "type": "commonjs",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "require": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/clean-project-build.mjs driver-sdk && tsc -p tsconfig.build.json && node ../../scripts/prepare-package.mjs driver-sdk",
+    "check": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --passWithNoTests"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "typescript": "~5.9.3",
+    "vitest": "^4.1.10"
+  }
+}

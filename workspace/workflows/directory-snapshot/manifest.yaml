@@ -1,0 +1,24 @@
+schemaVersion: 1
+id: directory-snapshot
+name: Directory snapshot
+description: Capture and persist a complete directory metadata snapshot.
+flow: flow.yaml
+permissions:
+  tools:
+    - id: filesystem-snapshot
+      tool: filesystem/fs_snapshot
+webhook:
+  endpoints:
+    base: sync
+  request:
+    type: json
+    inputSchema:
+      fields:
+        - name: directoryPath
+          label: Directory path
+          type: text
+          required: true
+        - name: snapshotKey
+          label: Snapshot key
+          type: text
+          required: true

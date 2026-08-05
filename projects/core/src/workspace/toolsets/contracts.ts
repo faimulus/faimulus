@@ -1,0 +1,29 @@
+/** Data contract describing MCP streamable HTTP provider. */
+export interface McpStreamableHttpProvider {
+  type: "mcp-streamable-http";
+  endpointUrl: string;
+  authToken?: string;
+}
+
+/** Persisted representation of toolset. */
+export interface ToolsetRecord {
+  name: string;
+  label: string;
+  provider: McpStreamableHttpProvider;
+  enabled: boolean;
+}
+
+/** Persisted representation of tool policy. */
+export interface ToolPolicyRecord {
+  toolsetName: string;
+  toolName: string;
+  action: "allow" | "ask" | "deny";
+}
+
+/** Persistence contract for toolset registry. */
+export interface ToolsetRegistryStore {
+  list(): Promise<ToolsetRecord[]>;
+  get(name: string): Promise<ToolsetRecord | undefined>;
+  listPolicies(): Promise<ToolPolicyRecord[]>;
+  close(): void;
+}

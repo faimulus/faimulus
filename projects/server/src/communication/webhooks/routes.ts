@@ -1,0 +1,341 @@
+import {
+  DEFAULT_INTERACTION_REQUEST_SETTINGS,
+  envelopeErrorCode,
+  envelopeErrorMessage,
+  isConfigurationFailure,
+  isDependencyFailure,
+  parseInteractionBooleanHeader,
+  toPublicRun,
+  launchAuthorization,
+  type AsyncRunRecord,
+  type AuthorizationStore,
+  type DiscoveredWorkflow,
+  type RunStore,
+  type LaunchAuthorization,
+  type WorkflowLaunchService,
+  workflowRelativePath,
+} from "@faimulus/core";
+import type { FastifyBaseLogger, FastifyInstance } from "fastify";
+import { errorBody } from "../../http/errors";
+import { webhookDescriptor, workflowGraphDescriptor } from "./descriptors";
+import {
+  DEFAULT_BODY_BYTES,
+  MULTIPART_OVERHEAD_BYTES,
+  parseWebhookInput,
+  type ParsedWebhookInput,
+} from "./input";
+
+/** Data contract describing webhook route dependencies. */
+export interface WebhookRouteDependencies {
+  launches: WorkflowLaunchService;
+  workflows: readonly DiscoveredWorkflow[];
+  runStore: RunStore;
+  workflowRoot: string;
+  authorizationStore: AuthorizationStore;
+}
+
+/** Registers webhook routes with its host application. */
+export function registerWebhookRoutes(
+  app: FastifyInstance,
+  dependencies: WebhookRouteDependencies,
+): void {
+  const { launches, runStore, workflowRoot } = dependencies;
+  const workflows = dependencies.workflows.filter(
+    (workflow) => workflow.manifest.webhook !== undefined,
+  );
+  const registry = new Map(
+    workflows.map((workflow) => [workflow.manifest.id, workflow]),
+  );
+
+  app.get("/api/webhooks", async () => workflows.map(webhookDescriptor));
+
+  app.get<{ Params: { id: string } }>(
+    "/api/webhooks/:id/workflow",
+    async (request, reply) => {
+      const workflow = registry.get(request.params.id);
+      if (!workflow)
+        return reply
+          .status(404)
+          .send(errorBody("WORKFLOW_NOT_FOUND", "Workflow was not found."));
+      return workflowGraphDescriptor(
+        workflow.manifest.id,
+        workflow.workflow,
+        workflow.manifest.webhook!.request,
+      );
+    },
+  );
+
+  app.get<{ Params: { id: string } }>(
+    "/api/webhooks/:id/runs",
+    async (request, reply) => {
+      const workflow = registry.get(request.params.id);
+      if (!workflow)
+        return reply
+          .status(404)
+          .send(errorBody("WORKFLOW_NOT_FOUND", "Workflow was not found."));
+      const runs = await runStore.findActiveByFlowPath(
+        workflowRelativePath(workflowRoot, workflow),
+      );
+      return runs.map((run: AsyncRunRecord) =>
+        toPublicRun(run, undefined, {
+          includeDiagnostics: process.env.NODE_ENV !== "production",
+        }),
+      );
+    },
+  );
+
+  const register = (
+    workflow: DiscoveredWorkflow,
+    endpoint: string,
+    mode: "sync" | "async",
+  ): void => {
+    app.post(
+      endpoint,
+      { bodyLimit: requestBodyLimit(workflow) },
+      async (request, reply) => {
+        const token = request.headers.authorization?.startsWith("Bearer ")
+          ? request.headers.authorization.slice(7)
+          : undefined;
+        const apiKey = token
+          ? dependencies.authorizationStore.authenticateApiKey(token)
+          : undefined;
+        if (!apiKey)
+          return reply
+            .status(401)
+            .send(
+              errorBody("API_KEY_REQUIRED", "A valid API key is required."),
+            );
+        const authorization = launchAuthorization({
+          trigger: "webhook",
+          principal: { id: apiKey.principalId, type: "service" },
+          capabilities: workflow.manifest.permissions?.tools ?? [],
+        });
+        const privateSetting = parseInteractionBooleanHeader(
+          "X-Faimulus-Interaction-Private",
+          request.headers["x-faimulus-interaction-private"],
+          DEFAULT_INTERACTION_REQUEST_SETTINGS.private,
+        );
+        const broadcastedSetting = parseInteractionBooleanHeader(
+          "X-Faimulus-Interaction-Broadcasted",
+          request.headers["x-faimulus-interaction-broadcasted"],
+          DEFAULT_INTERACTION_REQUEST_SETTINGS.broadcasted,
+        );
+        if (!privateSetting.ok || !broadcastedSetting.ok)
+          return reply
+            .status(400)
+            .send(
+              errorBody(
+                "INTERACTION_REQUEST_SETTINGS_INVALID",
+                !privateSetting.ok
+                  ? privateSetting.message
+                  : broadcastedSetting.ok
+                    ? ""
+                    : broadcastedSetting.message,
+              ),
+            );
+        const parsed = parseWebhookInput(
+          workflow,
+          request.body,
+          request.headers["content-type"],
+        );
+        if ("status" in parsed)
+          return reply
+            .status(parsed.status)
+            .send(errorBody(parsed.code, parsed.message));
+        logAccepted(workflow, parsed, request.log);
+        const sessionId = headerValue(request.headers["x-session-id"]);
+        if (mode === "sync") {
+          const result = await executeSync(
+            launches,
+            workflow,
+            parsed.input,
+            request.log,
+            authorization,
+            sessionId,
+          );
+          return result.ok
+            ? result.output
+            : reply
+                .status(result.response.status)
+                .send(errorBody(result.response.code, result.response.message));
+        }
+        const run = await launches.enqueue(workflow.manifest.id, parsed.input, {
+          callbackUrl: parsed.callbackUrl,
+          debug: parsed.debug,
+          requestId: request.id,
+          authorization,
+          sessionId,
+          interactionRequest: {
+            private: privateSetting.value,
+            broadcasted: broadcastedSetting.value,
+          },
+        });
+        const location = `/api/runs/${run.id}`;
+        request.log.info(
+          { asyncRunId: run.id, workflowId: workflow.manifest.id },
+          `${workflow.manifest.id} async webhook accepted`,
+        );
+        return reply
+          .status(202)
+          .header("location", location)
+          .send({ runId: run.id, status: "queued", statusUrl: location });
+      },
+    );
+  };
+
+  for (const workflow of workflows) {
+    const endpoint = `/api/webhooks/${workflow.manifest.id}`;
+    register(workflow, endpoint, workflow.manifest.webhook!.endpoints.base);
+    if (workflow.manifest.webhook!.endpoints.async)
+      register(workflow, `${endpoint}/async`, "async");
+  }
+}
+
+function requestBodyLimit(workflow: DiscoveredWorkflow): number {
+  const request = workflow.manifest.webhook!.request;
+  if (request.type === "multipart-file")
+    return request.maxBytes + MULTIPART_OVERHEAD_BYTES;
+  if (request.type === "multipart")
+    return request.maxTotalBytes + MULTIPART_OVERHEAD_BYTES;
+  return DEFAULT_BODY_BYTES;
+}
+
+async function executeSync(
+  launches: WorkflowLaunchService,
+  workflow: DiscoveredWorkflow,
+  input: unknown,
+  log: FastifyBaseLogger,
+  authorization: LaunchAuthorization,
+  sessionId?: string,
+) {
+  const id = workflow.manifest.id;
+  try {
+    const result = await launches.execute(id, input, {
+      authorization,
+      sessionId,
+      logger: log,
+    });
+    if (result.status === "failure") {
+      const policyCode = envelopeErrorCode(result.finalEnvelope);
+      if (
+        policyCode &&
+        [
+          "CONSENT_REQUIRED",
+          "TOOL_NOT_DECLARED",
+          "TOOL_DENIED",
+          "GRANT_SCOPE_MISMATCH",
+        ].includes(policyCode)
+      )
+        return {
+          ok: false as const,
+          response: {
+            status: policyCode === "CONSENT_REQUIRED" ? 409 : 403,
+            code: policyCode,
+            message:
+              policyCode === "CONSENT_REQUIRED"
+                ? "Workflow tool consent is required."
+                : "Workflow tool use is not authorized.",
+          },
+        };
+      const category =
+        result.finalEnvelope.status === "failure"
+          ? result.finalEnvelope.error.category
+          : undefined;
+      const kind =
+        category === "configuration"
+          ? "configuration"
+          : category === "dependency"
+            ? "dependency"
+            : "failure";
+      const response = responseFor(workflow, kind);
+      log.warn(
+        {
+          responseErrorCode: response.code,
+          workflowErrorCode: envelopeErrorCode(result.finalEnvelope),
+          errorMessage: envelopeErrorMessage(result.finalEnvelope),
+          finalNodeId: result.finalNodeId,
+        },
+        kind === "configuration"
+          ? `${id} webhook failed due to server configuration`
+          : kind === "dependency"
+            ? `${id} webhook dependency is unavailable`
+            : `${id} webhook failed during processing`,
+      );
+      return { ok: false as const, response };
+    }
+    return { ok: true as const, output: result.finalEnvelope.output };
+  } catch (error) {
+    const kind = isConfigurationFailure(error)
+      ? "configuration"
+      : isDependencyFailure(error)
+        ? "dependency"
+        : "unavailable";
+    const response = responseFor(workflow, kind);
+    log[kind === "unavailable" ? "error" : "warn"](
+      { err: error, errorCode: response.code, workflowPath: workflow.flowPath },
+      kind === "configuration"
+        ? `${id} webhook unavailable due to configuration`
+        : kind === "dependency"
+          ? `${id} webhook unavailable due to dependency`
+          : `${id} webhook unavailable`,
+    );
+    return { ok: false as const, response };
+  }
+}
+
+function responseFor(
+  workflow: DiscoveredWorkflow,
+  kind: "configuration" | "dependency" | "failure" | "unavailable",
+) {
+  const configured = workflow.manifest.webhook?.responses?.[kind];
+  if (configured) return configured;
+  return {
+    configuration: {
+      status: 503,
+      code: "WORKFLOW_CONFIGURATION_ERROR",
+      message: "Server configuration for the workflow is incomplete.",
+    },
+    dependency: {
+      status: 503,
+      code: "WORKFLOW_DEPENDENCY_UNAVAILABLE",
+      message: "A required workflow dependency is unavailable.",
+    },
+    failure: {
+      status: 502,
+      code: "WORKFLOW_FAILED",
+      message: "The workflow could not be completed.",
+    },
+    unavailable: {
+      status: 500,
+      code: "WORKFLOW_UNAVAILABLE",
+      message: "The workflow is unavailable.",
+    },
+  }[kind];
+}
+
+function headerValue(value: string | string[] | undefined): string | undefined {
+  const candidate = Array.isArray(value) ? value[0] : value;
+  const trimmed = candidate?.trim();
+  return trimmed && trimmed.length <= 200 ? trimmed : undefined;
+}
+
+function logAccepted(
+  workflow: DiscoveredWorkflow,
+  parsed: Exclude<ParsedWebhookInput, { status: number }>,
+  log: FastifyBaseLogger,
+): void {
+  log.info(
+    {
+      workflowId: workflow.manifest.id,
+      workflowPath: workflow.flowPath,
+      ...(parsed.file
+        ? {
+            filename: parsed.file.filename,
+            mimeType: parsed.file.mimeType,
+            fileSizeBytes: parsed.file.data.byteLength,
+          }
+        : {}),
+    },
+    `${workflow.manifest.id} webhook accepted`,
+  );
+}

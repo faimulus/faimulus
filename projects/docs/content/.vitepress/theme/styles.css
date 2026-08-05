@@ -1,0 +1,54 @@
+:root {
+  --app-brand: #176b5b;
+  --app-brand-strong: #105247;
+  --app-accent: #d89b31;
+  --app-surface-soft: #eef7f4;
+  --vp-c-brand-1: var(--app-brand);
+  --vp-c-brand-2: var(--app-brand-strong);
+  --vp-c-brand-3: #0b4038;
+  --vp-c-brand-soft: var(--app-surface-soft);
+  --vp-home-hero-name-color: var(--app-brand);
+}
+
+.dark {
+  --app-brand: #65c6b1;
+  --app-brand-strong: #8cdbc9;
+  --app-accent: #efbd62;
+  --app-surface-soft: #173b35;
+}
+
+.VPNavBarTitle .title {
+  letter-spacing: -0.02em;
+}
+
+.VPButton:focus-visible,
+.VPLink:focus-visible,
+a:focus-visible,
+button:focus-visible {
+  outline: 3px solid var(--app-accent);
+  outline-offset: 3px;
+}
+
+.archive-notice {
+  border: 1px solid var(--app-accent);
+  border-left-width: 0.35rem;
+  border-radius: 0.5rem;
+  padding: 1rem;
+}
+
+.architecture-diagram {
+  display: block;
+  margin: 1.5rem auto;
+  max-width: 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto;
+    transition-duration: 0.01ms;
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+  }
+}

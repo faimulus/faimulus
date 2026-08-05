@@ -1,0 +1,62 @@
+name: Release driver SDK
+
+on:
+  push:
+    tags:
+      - driver-sdk-v*
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  verify:
+    uses: ./.github/workflows/verify.yml
+
+  publish:
+    name: Publish npm package
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Validate release tag
+        id: release
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_NAME}" =~ ^driver-sdk-v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "package_key=driver-sdk" >> "$GITHUB_OUTPUT"
+            echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          else
+            echo "Unsupported npm release tag: ${GITHUB_REF_NAME}" >&2
+            exit 1
+          fi
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          registry-url: https://registry.npmjs.org/
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build package
+        run: npm run "build:${{ steps.release.outputs.package_key }}"
+
+      - name: Stamp package version
+        env:
+          PACKAGE_KEY: ${{ steps.release.outputs.package_key }}
+          PACKAGE_VERSION: ${{ steps.release.outputs.version }}
+        run: >-
+          npm version --allow-same-version --no-git-tag-version
+          --prefix "dist/projects/${PACKAGE_KEY}" "${PACKAGE_VERSION}"
+
+      - name: Publish package
+        working-directory: dist/projects/${{ steps.release.outputs.package_key }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --access public --provenance

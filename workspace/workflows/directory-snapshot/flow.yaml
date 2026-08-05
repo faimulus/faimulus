@@ -1,0 +1,107 @@
+summary: Capture a directory snapshot
+start: validate-request
+nodes:
+  - id: validate-request
+    type: script
+    input:
+      directoryPath: { expr: context.input.directoryPath }
+      snapshotKey: { expr: context.input.snapshotKey }
+    script:
+      source:
+        content: |
+          export async function main(directoryPath, snapshotKey) {
+            if (typeof directoryPath !== "string" || !directoryPath.trim())
+              throw new Error("directoryPath must be a non-empty string");
+            if (typeof snapshotKey !== "string" || !/^[A-Za-z0-9_-]+$/.test(snapshotKey))
+              throw new Error("snapshotKey must contain only letters, numbers, underscores, or hyphens");
+            return { directoryPath, snapshotKey };
+          }
+  - id: select-snapshot
+    type: agent-request
+    maxSteps: 1
+    input:
+      directoryPath: { expr: 'nodes["validate-request"].output.directoryPath' }
+    prompt:
+      template: Call filesystem/fs_snapshot exactly once for the requested directory path.
+  - id: validate-selection
+    type: script
+    input:
+      requestedPath: { expr: 'nodes["validate-request"].output.directoryPath' }
+      snapshotKey: { expr: 'nodes["validate-request"].output.snapshotKey' }
+      tool: { expr: 'nodes["select-snapshot"].output.tool' }
+      argumentsValue: { expr: 'nodes["select-snapshot"].output.arguments' }
+      callId: { expr: 'nodes["select-snapshot"].output.callId' }
+    script:
+      source:
+        content: |
+          export async function main(requestedPath, snapshotKey, tool, argumentsValue, callId) {
+            if (tool !== "filesystem/fs_snapshot")
+              throw new Error("Agent did not call fs_snapshot");
+            if (!argumentsValue || argumentsValue.path !== requestedPath)
+              throw new Error("Agent selected an unexpected path");
+            return { requestedPath, snapshotKey, tool, arguments: argumentsValue, callId };
+          }
+  - id: capture-snapshot
+    type: tool-call
+    input:
+      tool: { expr: 'nodes["validate-selection"].output.tool' }
+      arguments: { expr: 'nodes["validate-selection"].output.arguments' }
+      callId: { expr: 'nodes["validate-selection"].output.callId' }
+  - id: prepare-snapshot
+    type: script
+    input:
+      requestedPath:
+        { expr: 'nodes["validate-selection"].output.requestedPath' }
+      snapshotKey: { expr: 'nodes["validate-selection"].output.snapshotKey' }
+      scan: { expr: 'nodes["capture-snapshot"].output' }
+    script:
+      source:
+        content: |
+          export async function main(requestedPath, snapshotKey, scan) {
+            const value = typeof scan === "string" ? JSON.parse(scan) : scan;
+            if (!value || value.complete !== true)
+              throw new Error("Directory snapshot is incomplete");
+            if (value.directoryPath !== requestedPath)
+              throw new Error("Directory snapshot returned an unexpected path");
+            const stored = { ...value, snapshotKey };
+            return {
+              content: JSON.stringify(stored),
+              snapshotKey,
+              entryCount: value.entryCount,
+              complete: true,
+            };
+          }
+  - id: persist-snapshot
+    type: memory-file-write
+    input:
+      memory: { value: directory-snapshot }
+      content: { expr: 'nodes["prepare-snapshot"].output.content' }
+  - id: result
+    type: script
+    input:
+      snapshotKey: { expr: 'nodes["prepare-snapshot"].output.snapshotKey' }
+      entryCount: { expr: 'nodes["prepare-snapshot"].output.entryCount' }
+      complete: { expr: 'nodes["prepare-snapshot"].output.complete' }
+    script:
+      source:
+        content: |
+          export async function main(snapshotKey, entryCount, complete) {
+            return { snapshotKey, entryCount, complete };
+          }
+connections:
+  - from: validate-request
+    to: select-snapshot
+  - from: select-snapshot
+    route: tool
+    to: validate-selection
+  - from: select-snapshot
+    route: final
+    to: validate-selection
+  - from: validate-selection
+    to: capture-snapshot
+  - from: capture-snapshot
+    to: prepare-snapshot
+  - from: prepare-snapshot
+    to: persist-snapshot
+  - from: persist-snapshot
+    to: result

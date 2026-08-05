@@ -1,0 +1,14 @@
+summary: duplicate ids
+start: same
+nodes:
+  - id: same
+    type: script
+    script:
+      source:
+        content: "export async function main() { return 1; }"
+  - id: same
+    type: script
+    script:
+      source:
+        content: "export async function main() { return 2; }"
+connections: []

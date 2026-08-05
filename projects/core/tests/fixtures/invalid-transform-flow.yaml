@@ -1,0 +1,12 @@
+summary: bad
+start: only
+nodes:
+  - id: only
+    type: script
+    input:
+      v:
+        expr: nodes['missing'].output.value
+    script:
+      source:
+        content: "export async function main(v) { return { v }; }"
+connections: []

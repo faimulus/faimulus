@@ -1,0 +1,524 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { createHmac } from "node:crypto";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  AsyncDispatcher,
+  MissingToolsetError,
+  SqliteRunStore,
+  toPublicRun,
+} from "@faimulus/core";
+import { buildApp } from "./test-app";
+
+const apps: Array<Awaited<ReturnType<typeof buildApp>>> = [];
+const stores: SqliteRunStore[] = [];
+const directories: string[] = [];
+afterEach(async () => {
+  await Promise.all(apps.splice(0).map((app) => app.close()));
+  stores.splice(0).forEach((store) => store.close());
+  await Promise.all(
+    directories
+      .splice(0)
+      .map((directory) => fs.rm(directory, { recursive: true, force: true })),
+  );
+});
+
+async function rootWithEcho(): Promise<string> {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "faimulus-async-"));
+  directories.push(root);
+  await fs.writeFile(
+    path.join(root, "flow.yaml"),
+    `start: echo
+nodes:
+  - id: echo
+    type: script
+    input:
+      value: { expr: flow.input }
+    script:
+      source:
+        content: "export async function main(value) { return value; }"
+connections: []
+`,
+    "utf8",
+  );
+  return root;
+}
+
+async function rootWithDebugSteps(): Promise<string> {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "faimulus-debug-"));
+  directories.push(root);
+  await fs.writeFile(
+    path.join(root, "flow.yaml"),
+    `start: one
+nodes:
+  - id: one
+    type: script
+    script:
+      source:
+        content: "export async function main() { return 1; }"
+  - id: two
+    type: script
+    script:
+      source:
+        content: "export async function main() { return 2; }"
+  - id: three
+    type: script
+    script:
+      source:
+        content: "export async function main() { return 3; }"
+connections:
+  - from: one
+    to: two
+  - from: two
+    to: three
+`,
+    "utf8",
+  );
+  return root;
+}
+
+async function rootWithDebugApproval(): Promise<string> {
+  const root = await fs.mkdtemp(
+    path.join(os.tmpdir(), "faimulus-debug-approval-"),
+  );
+  directories.push(root);
+  await fs.writeFile(
+    path.join(root, "flow.yaml"),
+    `start: one
+nodes:
+  - id: one
+    type: script
+    script:
+      source:
+        content: "export async function main() { return 1; }"
+  - id: approve
+    type: interaction-input
+    input:
+      kind: { value: approval }
+      prompt: { value: Continue? }
+  - id: three
+    type: script
+    script:
+      source:
+        content: "export async function main() { return 3; }"
+connections:
+  - from: one
+    to: approve
+  - from: approve
+    to: three
+`,
+    "utf8",
+  );
+  return root;
+}
+
+async function awaitTerminal(
+  app: Awaited<ReturnType<typeof buildApp>>,
+  url: string,
+) {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const response = await app.inject({ method: "GET", url });
+    if (response.statusCode === 200) return response;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("run did not finish");
+}
+
+async function awaitPauseAt(
+  app: Awaited<ReturnType<typeof buildApp>>,
+  runId: string,
+  nodeId: string,
+) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const response = await app.inject({
+      method: "GET",
+      url: `/api/runs/${runId}`,
+    });
+    const run = response.json();
+    if (
+      run.status === "paused" &&
+      run.pauseState?.nodeId === nodeId &&
+      run.pauseState?.waiting
+    )
+      return run;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`run ${runId} did not pause at ${nodeId}`);
+}
+
+describe("durable asynchronous runs", () => {
+  it("preserves actionable workflow configuration errors", async () => {
+    const store = new SqliteRunStore(":memory:");
+    const log = {
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+    };
+    const dispatcher = new AsyncDispatcher({
+      store,
+      log,
+      pollIntervalMs: 5,
+      execute: async () => {
+        throw new MissingToolsetError("filesystem");
+      },
+    });
+    const run = await store.enqueue({
+      flowPath: "flow.yaml",
+      input: {},
+      requestId: "request",
+    });
+    await dispatcher.start();
+    let completed = await store.find(run.id);
+    for (
+      let attempt = 0;
+      attempt < 50 && completed?.status !== "failure";
+      attempt++
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      completed = await store.find(run.id);
+    }
+    expect(completed?.error).toEqual({
+      code: "TOOLSET_NOT_CONFIGURED",
+      category: "configuration",
+      message: "No toolset is registered with name 'filesystem'",
+    });
+    expect(log.error).toHaveBeenCalledWith(
+      expect.objectContaining({ asyncRunId: run.id, err: expect.any(Error) }),
+      "async run execution failed unexpectedly",
+    );
+    await dispatcher.stop();
+    store.close();
+  });
+
+  it("accepts, polls, and completes a generic workflow without changing the synchronous endpoint", async () => {
+    const app = await buildApp({ workflowRoot: await rootWithEcho() });
+    apps.push(app);
+    const accepted = await app.inject({
+      method: "POST",
+      url: "/api/runs/async",
+      payload: { flowPath: "flow.yaml", input: { value: 4 } },
+    });
+    expect(accepted.statusCode).toBe(202);
+    expect(accepted.headers.location).toBe(accepted.json().statusUrl);
+    const completed = await awaitTerminal(app, accepted.json().statusUrl);
+    expect(completed.json()).toMatchObject({
+      status: "success",
+      result: { finalEnvelope: { output: { value: 4 } } },
+    });
+
+    const synchronous = await app.inject({
+      method: "POST",
+      url: "/api/runs",
+      payload: { flowPath: "flow.yaml", input: 5 },
+    });
+    expect(synchronous.statusCode).toBe(200);
+    expect(synchronous.json().finalEnvelope.output).toBe(5);
+  });
+
+  it("returns not-found and rejects malformed or disallowed callback requests", async () => {
+    const app = await buildApp({
+      workflowRoot: await rootWithEcho(),
+      callbackAllowedHosts: ["hooks.example.com"],
+      callbackSecret: "secret",
+      callbackResolveHostname: async () => ["127.0.0.1"],
+    });
+    apps.push(app);
+    expect(
+      (await app.inject({ method: "GET", url: "/api/runs/missing" }))
+        .statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/runs/async",
+          payload: {},
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/runs/async",
+          payload: {
+            flowPath: "flow.yaml",
+            interactionRequest: { private: false },
+          },
+        })
+      ).statusCode,
+    ).toBe(400);
+    const callback = await app.inject({
+      method: "POST",
+      url: "/api/runs/async",
+      payload: {
+        flowPath: "flow.yaml",
+        callbackUrl: "https://hooks.example.com/result",
+      },
+    });
+    expect(callback.statusCode).toBe(400);
+  });
+
+  it("recovers running records", async () => {
+    const store = new SqliteRunStore(":memory:");
+    const run = await store.enqueue({
+      flowPath: "flow.yaml",
+      input: { file: "payload" },
+      requestId: "request",
+    });
+    expect((await store.claimNext())?.status).toBe("running");
+    expect(await store.recoverRunning()).toBe(1);
+    expect((await store.find(run.id))?.status).toBe("queued");
+    store.close();
+  });
+
+  it("serializes run records consistently without exposing private input", async () => {
+    const store = new SqliteRunStore(":memory:");
+    const run = await store.enqueue({
+      flowPath: "private-flow.yaml",
+      input: { private: "payload" },
+      requestId: "request",
+      callbackUrl: "https://hooks.example.com/result",
+    });
+
+    const serialized = toPublicRun(run);
+
+    expect(serialized).toMatchObject({
+      runId: run.id,
+      statusUrl: `/api/runs/${run.id}`,
+      status: "queued",
+    });
+    expect(serialized).not.toHaveProperty("id");
+    expect(serialized).not.toHaveProperty("input");
+    expect(serialized).not.toHaveProperty("flowPath");
+    expect(serialized).not.toHaveProperty("callbackUrl");
+    store.close();
+  });
+
+  it("lists active runs for an exact workflow path newest first", async () => {
+    const store = new SqliteRunStore(":memory:");
+    const first = await store.enqueue({
+      id: "run-a",
+      flowPath: "book-document/flow.yaml",
+      input: { private: "first" },
+      requestId: "request-a",
+    });
+    await store.enqueue({
+      id: "run-b",
+      flowPath: "other-workflow/flow.yaml",
+      input: {},
+      requestId: "request-b",
+    });
+    const latest = await store.enqueue({
+      id: "run-c",
+      flowPath: "book-document/flow.yaml",
+      input: { private: "latest" },
+      requestId: "request-c",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    const newest = await store.enqueue({
+      id: "run-d",
+      flowPath: "book-document/flow.yaml",
+      input: {},
+      requestId: "request-d",
+    });
+    await store.complete(first.id, "success", {});
+
+    const runs = await store.findActiveByFlowPath("book-document/flow.yaml");
+
+    expect(runs.map(({ id }: { id: string }) => id)).toEqual([
+      newest.id,
+      latest.id,
+    ]);
+    store.close();
+  });
+
+  it("lets multiple debug runs pause with concurrency one and reacquire slots", async () => {
+    const app = await buildApp({
+      workflowRoot: await rootWithDebugSteps(),
+      asyncConcurrency: 1,
+    });
+    apps.push(app);
+    const start = async () =>
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/runs/async",
+          payload: { flowPath: "flow.yaml", debug: true },
+        })
+      ).json().runId as string;
+
+    const first = await start();
+    await awaitPauseAt(app, first, "two");
+    const second = await start();
+    await awaitPauseAt(app, second, "two");
+
+    expect(
+      (await app.inject({ method: "GET", url: `/api/runs/${first}` }))
+        .statusCode,
+    ).toBe(202);
+    expect(
+      (await app.inject({ method: "GET", url: `/api/runs/${second}` }))
+        .statusCode,
+    ).toBe(202);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: `/api/runs/${first}/continue`,
+        })
+      ).statusCode,
+    ).toBe(202);
+    await awaitPauseAt(app, first, "three");
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: `/api/runs/${second}/continue`,
+        })
+      ).statusCode,
+    ).toBe(202);
+    await awaitPauseAt(app, second, "three");
+  });
+
+  it("keeps a debug run paused after resolving an interaction", async () => {
+    const app = await buildApp({
+      workflowRoot: await rootWithDebugApproval(),
+    });
+    apps.push(app);
+    const accepted = await app.inject({
+      method: "POST",
+      url: "/api/runs/async",
+      payload: {
+        flowPath: "flow.yaml",
+        debug: true,
+      },
+    });
+    const runId = accepted.json().runId as string;
+    await awaitPauseAt(app, runId, "approve");
+    await app.inject({
+      method: "POST",
+      url: `/api/runs/${runId}/continue`,
+    });
+    await expect
+      .poll(async () => {
+        const response = await app.inject({
+          method: "GET",
+          url: `/api/runs/${runId}`,
+        });
+        return response.json();
+      })
+      .toMatchObject({ status: "suspended" });
+    const interaction = (
+      await app.inject({
+        method: "GET",
+        url: "/api/interaction-requests?status=pending",
+      })
+    ).json()[0];
+
+    const resolution = app.inject({
+      method: "POST",
+      url: `/api/interaction-requests/${interaction.requestId}/resolve`,
+      payload: { response: { [interaction.questions[0].id]: true } },
+    });
+
+    await awaitPauseAt(app, runId, "three");
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/api/runs/${runId}`,
+        })
+      ).json(),
+    ).toMatchObject({
+      status: "paused",
+      debug: true,
+      pauseState: { nodeId: "three", waiting: true },
+      nodeStates: { approve: { state: "completed" } },
+    });
+    await app.inject({
+      method: "POST",
+      url: `/api/runs/${runId}/continue`,
+    });
+    expect((await resolution).json()).toMatchObject({
+      status: "success",
+      debug: true,
+    });
+  });
+
+  it("delivers a signed terminal callback without changing the run result", async () => {
+    const store = new SqliteRunStore(":memory:");
+    let deliveredBody = "";
+    let deliveredSignature = "";
+    const log = {
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+    };
+    const dispatcher = new AsyncDispatcher({
+      store,
+      log,
+      pollIntervalMs: 5,
+      callbackAllowedHosts: ["hooks.example.com"],
+      callbackSecret: "secret",
+      resolveHostname: async () => ["203.0.114.10"],
+      fetch: async (_url: RequestInfo | URL, init?: RequestInit) => {
+        deliveredBody = String(init?.body);
+        deliveredSignature =
+          new Headers(init?.headers).get("x-faimulus-signature") ?? "";
+        return new Response(null, { status: 204 });
+      },
+      execute: async () => ({
+        status: "success",
+        result: {
+          status: "success",
+          finalNodeId: "done",
+          finalEnvelope: { status: "success", output: { done: true } },
+          nodes: {},
+          metadata: { durationMs: 1 },
+        },
+      }),
+    });
+    const run = await store.enqueue({
+      flowPath: "flow.yaml",
+      input: {},
+      requestId: "request",
+      callbackUrl: "https://hooks.example.com/result",
+    });
+    await dispatcher.start();
+    for (
+      let attempt = 0;
+      attempt < 50 &&
+      (await store.find(run.id))?.callbackStatus !== "delivered";
+      attempt++
+    )
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    const completed = await store.find(run.id);
+    expect(completed).toMatchObject({
+      status: "success",
+      callbackStatus: "delivered",
+      callbackAttempts: 1,
+    });
+    expect(deliveredSignature).toBe(
+      `sha256=${createHmac("sha256", "secret").update(deliveredBody).digest("hex")}`,
+    );
+    expect(JSON.parse(deliveredBody)).toMatchObject({
+      event: "workflow.run.completed",
+      runId: run.id,
+      status: "success",
+    });
+    expect(log.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        asyncRunId: run.id,
+        attempt: 1,
+        callbackHost: "hooks.example.com",
+      }),
+      "async run callback delivered",
+    );
+    await dispatcher.stop();
+    store.close();
+  });
+});

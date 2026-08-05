@@ -1,0 +1,102 @@
+import type { LaunchAuthorization } from "../../permissions/contracts";
+import type { DiscoveredWorkflow } from "../../workflow/manifest";
+import type { InteractionRequestSettings } from "../../workflow/contracts";
+import { FaimulusError, normalizeError } from "../../errors";
+import { workflowRelativePath } from "../../workflow/path";
+import type { AsyncRunService } from "../runs/service";
+import type { RuntimeLogger } from "../logging";
+import { logWorkflowFinish, logWorkflowStart } from "./logging";
+import type { WorkflowExecutionService } from "./service";
+
+export interface WorkflowExecuteOptions {
+  authorization?: LaunchAuthorization;
+  sessionId?: string;
+  logger?: RuntimeLogger;
+}
+
+export interface WorkflowEnqueueOptions {
+  requestId: string;
+  callbackUrl?: string;
+  debug?: boolean;
+  authorization?: LaunchAuthorization;
+  sessionId?: string;
+  interactionRequest: InteractionRequestSettings;
+  scheduleId?: string;
+  scheduledFor?: string;
+  sourceKey?: string;
+  integrationId?: string;
+  channelInstanceId?: string;
+  messageId?: string;
+}
+
+/** Transport-neutral workflow lookup, execution, and enqueue coordination. */
+export class WorkflowLaunchService {
+  private readonly registry: ReadonlyMap<string, DiscoveredWorkflow>;
+
+  constructor(
+    readonly workflows: readonly DiscoveredWorkflow[],
+    private readonly workflowRoot: string,
+    private readonly execution: WorkflowExecutionService,
+    private readonly asyncRuns: AsyncRunService,
+    private readonly logger: RuntimeLogger,
+  ) {
+    this.registry = new Map(
+      workflows.map((workflow) => [workflow.manifest.id, workflow]),
+    );
+  }
+
+  get(workflowId: string): DiscoveredWorkflow {
+    const workflow = this.registry.get(workflowId);
+    if (!workflow)
+      throw new FaimulusError(
+        "WORKFLOW_NOT_FOUND",
+        `Workflow '${workflowId}' was not found.`,
+        "not-found",
+      );
+    return workflow;
+  }
+
+  async execute(
+    workflowId: string,
+    input: unknown,
+    options: WorkflowExecuteOptions = {},
+  ) {
+    const workflow = this.get(workflowId);
+    const log = options.logger ?? this.logger;
+    logWorkflowStart(log, workflow.flowPath, workflow.workflow);
+    try {
+      const result = await this.execution.run(
+        workflow.workflow,
+        input,
+        log,
+        workflow.manifest.permissions?.tools ?? [],
+        options.authorization,
+        false,
+        undefined,
+        options.sessionId,
+      );
+      logWorkflowFinish(log, workflow.flowPath, result);
+      return result;
+    } catch (error) {
+      log.error(
+        { err: error, workflowId, workflowPath: workflow.flowPath },
+        "workflow execution crashed",
+      );
+      throw normalizeError(error, {
+        code: "WORKFLOW_EXECUTION_FAILED",
+        category: "internal",
+        message: "Workflow execution failed.",
+      });
+    }
+  }
+
+  enqueue(workflowId: string, input: unknown, options: WorkflowEnqueueOptions) {
+    const workflow = this.get(workflowId);
+    return this.asyncRuns.enqueue({
+      flowPath: workflowRelativePath(this.workflowRoot, workflow),
+      input,
+      ...options,
+      permissions: workflow.manifest.permissions?.tools ?? [],
+    });
+  }
+}

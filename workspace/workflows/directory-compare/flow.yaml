@@ -1,0 +1,110 @@
+summary: Compare a directory with its saved snapshot
+start: validate-request
+nodes:
+  - id: validate-request
+    type: script
+    input:
+      directoryPath: { expr: context.input.directoryPath }
+      snapshotKey: { expr: context.input.snapshotKey }
+    script:
+      source:
+        content: |
+          export async function main(directoryPath, snapshotKey) {
+            if (typeof directoryPath !== "string" || !directoryPath.trim())
+              throw new Error("directoryPath must be a non-empty string");
+            if (typeof snapshotKey !== "string" || !/^[A-Za-z0-9_-]+$/.test(snapshotKey))
+              throw new Error("snapshotKey must contain only letters, numbers, underscores, or hyphens");
+            return { directoryPath, snapshotKey };
+          }
+  - id: load-baseline
+    type: memory-file-read
+    input:
+      memory: { value: directory-snapshot }
+      missingMessage:
+        {
+          value: Run Directory snapshot successfully with the same snapshot key before comparing.,
+        }
+  - id: select-snapshot
+    type: agent-request
+    maxSteps: 1
+    input:
+      directoryPath: { expr: 'nodes["validate-request"].output.directoryPath' }
+    prompt:
+      template: Call filesystem/fs_snapshot exactly once for the requested directory path.
+  - id: validate-selection
+    type: script
+    input:
+      requestedPath: { expr: 'nodes["validate-request"].output.directoryPath' }
+      tool: { expr: 'nodes["select-snapshot"].output.tool' }
+      argumentsValue: { expr: 'nodes["select-snapshot"].output.arguments' }
+      callId: { expr: 'nodes["select-snapshot"].output.callId' }
+    script:
+      source:
+        content: |
+          export async function main(requestedPath, tool, argumentsValue, callId) {
+            if (tool !== "filesystem/fs_snapshot")
+              throw new Error("Agent did not call fs_snapshot");
+            if (!argumentsValue || argumentsValue.path !== requestedPath)
+              throw new Error("Agent selected an unexpected path");
+            return { tool, arguments: argumentsValue, callId };
+          }
+  - id: capture-current
+    type: tool-call
+    input:
+      tool: { expr: 'nodes["validate-selection"].output.tool' }
+      arguments: { expr: 'nodes["validate-selection"].output.arguments' }
+      callId: { expr: 'nodes["validate-selection"].output.callId' }
+  - id: compare
+    type: script
+    input:
+      requestedPath: { expr: 'nodes["validate-request"].output.directoryPath' }
+      snapshotKey: { expr: 'nodes["validate-request"].output.snapshotKey' }
+      baselineSource: { expr: 'nodes["load-baseline"].output' }
+      currentSource: { expr: 'nodes["capture-current"].output' }
+    script:
+      source:
+        content: |
+          export async function main(requestedPath, snapshotKey, baselineSource, currentSource) {
+            const baseline = typeof baselineSource === "string" ? JSON.parse(baselineSource) : baselineSource;
+            const current = typeof currentSource === "string" ? JSON.parse(currentSource) : currentSource;
+            if (baseline.snapshotKey !== snapshotKey)
+              throw new Error("Stored snapshot key does not match the request");
+            if (!current || current.complete !== true)
+              throw new Error("Directory snapshot is incomplete");
+            if (current.directoryPath !== requestedPath)
+              throw new Error("Directory snapshot returned an unexpected path");
+            const before = new Map(baseline.entries.map((entry) => [entry.path, entry]));
+            const after = new Map(current.entries.map((entry) => [entry.path, entry]));
+            const added = [...after.keys()].filter((key) => !before.has(key)).sort().map((key) => after.get(key));
+            const removed = [...before.keys()].filter((key) => !after.has(key)).sort().map((key) => before.get(key));
+            const fields = ["size", "ctime", "mtime"];
+            const modified = [...after.keys()].filter((key) => before.has(key)).sort().flatMap((key) => {
+              const changedFields = fields.filter((field) => before.get(key)[field] !== after.get(key)[field]);
+              return changedFields.length ? [{ path: key, changedFields }] : [];
+            });
+            return {
+              snapshotKey,
+              summary: {
+                added: added.length,
+                removed: removed.length,
+                modified: modified.length,
+                totalChanged: added.length + removed.length + modified.length,
+              },
+              changes: { added, removed, modified },
+            };
+          }
+connections:
+  - from: validate-request
+    to: load-baseline
+  - from: load-baseline
+    to: select-snapshot
+  - from: select-snapshot
+    route: tool
+    to: validate-selection
+  - from: select-snapshot
+    route: final
+    to: validate-selection
+  - from: validate-selection
+    to: capture-current
+  - from: capture-current
+    to: compare

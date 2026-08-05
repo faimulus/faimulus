@@ -1,0 +1,24 @@
+summary: inline fixture
+start: first
+nodes:
+  - id: first
+    type: script
+    input:
+      value:
+        expr: flow.input.value
+    script:
+      source:
+        inline: first.ts
+  - id: second
+    type: script
+    input:
+      value:
+        expr: nodes['first'].output.value
+      previous:
+        expr: previous.output.value
+    script:
+      source:
+        inline: second.ts
+connections:
+  - from: first
+    to: second

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "name": "Faimulus TypeScript API",
+  "entryPoints": ["../driver-sdk", "../core"],
+  "entryPointStrategy": "packages",
+  "packageOptions": {
+    "entryPoints": ["src/index.ts"],
+    "excludePrivate": true,
+    "excludeProtected": true,
+    "validation": { "notExported": false }
+  },
+  "plugin": ["typedoc-plugin-markdown", "typedoc-vitepress-theme"],
+  "out": "./content/reference/typescript",
+  "docsRoot": "./content",
+  "readme": "none",
+  "disableSources": true,
+  "cleanOutputDir": true,
+  "treatValidationWarningsAsErrors": true,
+  "sidebar": {
+    "autoConfiguration": true,
+    "format": "vitepress",
+    "pretty": true,
+    "collapsed": true
+  }
+}

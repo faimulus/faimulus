@@ -1,0 +1,14 @@
+node_modules/
+.npmrc
+dist/
+.angular/
+*.tgz
+.env
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+workspace/memory/
+projects/docs/content/reference/typescript/
+projects/docs/content/.vitepress/cache/
+projects/docs/content/.vitepress/dist/
+projects/docs/content/.vitepress/.temp/

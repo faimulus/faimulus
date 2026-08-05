@@ -1,0 +1,618 @@
+import path from "node:path";
+import {
+  interactionQuestions,
+  validateInteractionResponse,
+} from "../../workflow/interaction-response";
+import { loadWorkflow } from "../../workflow/loader";
+import { runWorkflow } from "../../runners";
+import type {
+  InteractionRequest,
+  NodeExecutionEnvelope,
+  WorkflowRunResult,
+} from "../../workflow/contracts";
+import {
+  AsyncDispatcher,
+  validateCallbackUrl,
+  type AsyncExecutionSlot,
+} from "./dispatcher";
+import { DebugGate, RunCancelledError } from "./debug-gate";
+import type {
+  AsyncRunRecord,
+  CreateAsyncRun,
+  RunEvent,
+  RunStore,
+} from "./model";
+import type { WorkflowExecutionService } from "../execution/service";
+import {
+  envelopeRoute,
+  logWorkflowFinish,
+  logWorkflowStart,
+} from "../execution/logging";
+import type { RuntimeLogger } from "../logging";
+import { FaimulusError } from "../../errors";
+
+export interface RunEventPublisher {
+  broadcast(event: RunEvent): void;
+}
+
+export interface ApplicationEventPublisher {
+  publish(type: string, payload: Record<string, unknown>): unknown;
+}
+
+/** Options used to configure async run service. */
+export interface AsyncRunServiceOptions {
+  store: RunStore;
+  eventHub: RunEventPublisher;
+  execution: WorkflowExecutionService;
+  workflowRoot: string;
+  log: RuntimeLogger;
+  concurrency: number;
+  callbackAllowedHosts: readonly string[];
+  callbackSecret: string;
+  callbackSecretForRun?: (run: AsyncRunRecord) => string | undefined;
+  callbackFetch?: typeof fetch;
+  callbackResolveHostname?: (hostname: string) => Promise<readonly string[]>;
+  retentionDays: number;
+  applicationEvents?: ApplicationEventPublisher;
+}
+
+/** Coordinates the async run lifecycle and operations. */
+export class AsyncRunService {
+  // AsyncRunService scope: durable run lifecycle management (queueing,
+  // claiming, pausing, cancellation, interaction resolution, event emission,
+  // and wake/dispatch coordination). It delegates actual workflow execution
+  // mechanics to WorkflowExecutionService.
+  private readonly gates = new Map<string, DebugGate>();
+  private readonly settledListeners = new Set<
+    (run: AsyncRunRecord) => void | Promise<void>
+  >();
+  private readonly resolvedInteractionRequests = new Set<string>();
+  private readonly dispatcher: AsyncDispatcher;
+
+  constructor(private readonly options: AsyncRunServiceOptions) {
+    this.dispatcher = new AsyncDispatcher({
+      store: options.store,
+      concurrency: options.concurrency,
+      callbackAllowedHosts: options.callbackAllowedHosts,
+      callbackSecret: options.callbackSecret,
+      callbackSecretForRun: options.callbackSecretForRun,
+      fetch: options.callbackFetch,
+      resolveHostname: options.callbackResolveHostname,
+      retentionDays: options.retentionDays,
+      log: options.log.child({ component: "async-dispatcher" }),
+      execute: (run, slot) => this.execute(run, slot),
+      onSettled: (run) => this.publishSettled(run),
+    });
+  }
+
+  /** Starts the async run service and its background processing. */
+  start(): Promise<void> {
+    this.options.log.info(
+      { component: "async-runs" },
+      "async run service starting",
+    );
+    return this.dispatcher.start();
+  }
+
+  /** Stops the async run service and waits for active work to settle. */
+  async stop(): Promise<void> {
+    for (const gate of this.gates.values()) gate.cancel();
+    await this.dispatcher.stop();
+    this.options.log.info(
+      { component: "async-runs" },
+      "async run service stopped",
+    );
+  }
+
+  /** Signals the async run service to check for newly available work. */
+  wake(): void {
+    this.dispatcher.wake();
+  }
+
+  /** Registers a listener for settled. */
+  onSettled(
+    listener: (run: AsyncRunRecord) => void | Promise<void>,
+  ): () => void {
+    this.settledListeners.add(listener);
+    return () => this.settledListeners.delete(listener);
+  }
+
+  /** Validates an optional user callback and maps policy failures to HTTP errors. */
+  async checkedCallback(value?: string): Promise<string | undefined> {
+    if (!value) return undefined;
+    if (!this.options.callbackSecret)
+      throw new FaimulusError(
+        "CALLBACK_CONFIGURATION_ERROR",
+        "Async callback delivery is not configured.",
+        "configuration",
+      );
+    try {
+      return await validateCallbackUrl(
+        value,
+        this.options.callbackAllowedHosts,
+        this.options.callbackResolveHostname,
+      );
+    } catch (error) {
+      throw new FaimulusError(
+        "CALLBACK_URL_INVALID",
+        "callbackUrl is not allowed.",
+        "invalid-input",
+        { cause: error },
+      );
+    }
+  }
+
+  /** Persists and queues a run for processing. */
+  async enqueue(values: CreateAsyncRun): Promise<AsyncRunRecord> {
+    const callbackUrl = await this.checkedCallback(values.callbackUrl);
+    return this.enqueueValidated({ ...values, callbackUrl });
+  }
+
+  /** Persists a prevalidated run and wakes the dispatcher after it is durable. */
+  async enqueueValidated(values: CreateAsyncRun): Promise<AsyncRunRecord> {
+    // Persist first so the dispatcher can safely claim the run after it is woken.
+    // Scheduled workflows enter the same queue here as runs created by the API.
+    const run = await this.options.store.enqueue(values);
+    this.options.log.info(
+      {
+        asyncRunId: run.id,
+        originalRequestId: run.requestId,
+        workflowPath: run.flowPath,
+        scheduleId: run.scheduleId,
+        debug: run.debug,
+      },
+      "async run queued",
+    );
+    const event = (await this.options.store.events(run.id)).at(-1);
+    if (event) this.options.eventHub.broadcast(event);
+    this.wake();
+    return run;
+  }
+
+  /** Releases the current debug pause for the requested run. */
+  continue(runId: string): boolean {
+    const continued = this.gates.get(runId)?.continue() ?? false;
+    if (continued)
+      this.options.log.info(
+        { asyncRunId: runId },
+        "debug-paused async run continued",
+      );
+    return continued;
+  }
+
+  /** Cancels the requested operation if it is still active. */
+  async cancel(runId: string): Promise<boolean> {
+    const gate = this.gates.get(runId);
+    if (gate) {
+      gate.cancel();
+      this.options.log.info(
+        { asyncRunId: runId },
+        "active async run cancellation requested",
+      );
+      return true;
+    }
+    const run = await this.options.store.find(runId);
+    if (run?.status !== "suspended" || !run.continuationId) return false;
+    const pending = (await this.options.store.interactionRequests()).find(
+      (item) => item.continuationId === run.continuationId,
+    );
+    await this.options.store.complete(run.id, "cancelled", {});
+    await this.options.store.deleteInteractionRequest(run.continuationId);
+    if (pending?.broadcasted)
+      this.options.applicationEvents?.publish("interaction-request.resolved", {
+        requestId: run.continuationId,
+        runId: run.id,
+        cancelled: true,
+        private: pending.private,
+        broadcasted: pending.broadcasted,
+      });
+    await this.publishSettled((await this.options.store.find(run.id))!);
+    this.options.log.info(
+      { asyncRunId: run.id, continuationId: run.continuationId },
+      "suspended async run cancelled",
+    );
+    this.wake();
+    return true;
+  }
+
+  /** Publishes run settlement, including any newly durable interaction request. */
+  async publishSettled(run: AsyncRunRecord): Promise<void> {
+    const event = (await this.options.store.events(run.id)).at(-1);
+    if (event) this.options.eventHub.broadcast(event);
+    if (run.status === "suspended" && run.continuationId) {
+      const interactionRequest =
+        await this.options.store.registerInteractionRequest(run);
+      if (interactionRequest?.broadcasted)
+        this.options.applicationEvents?.publish(
+          "interaction-request.required",
+          {
+            requestId: interactionRequest.continuationId,
+            runId: run.id,
+            scheduleId: run.scheduleId,
+            questions: interactionQuestions(
+              interactionRequest.checkpoint.request,
+            ),
+            private: interactionRequest.private,
+            broadcasted: interactionRequest.broadcasted,
+            createdAt: interactionRequest.createdAt,
+          },
+        );
+      this.wake();
+    }
+    const listenerResults = await Promise.allSettled(
+      [...this.settledListeners].map((listener) => listener(run)),
+    );
+    for (const result of listenerResults)
+      if (result.status === "rejected")
+        this.options.log.error(
+          { err: result.reason, asyncRunId: run.id, status: run.status },
+          "async run settled listener failed",
+        );
+  }
+
+  /** Resolves interaction request through the async run service. */
+  async resolveInteractionRequest(
+    id: string,
+    response: unknown,
+    channel?: { integrationId: string; channelInstanceId: string },
+  ): Promise<AsyncRunRecord> {
+    const pending = (await this.options.store.interactionRequests()).find(
+      (item) => item.continuationId === id,
+    );
+    if (!pending && this.resolvedInteractionRequests.has(id))
+      throw new FaimulusError(
+        "INTERACTION_REQUEST_CONFLICT",
+        "Interaction request was already resolved.",
+        "conflict",
+      );
+    if (!pending)
+      throw new FaimulusError(
+        "INTERACTION_REQUEST_NOT_FOUND",
+        "Interaction request was not found.",
+        "not-found",
+      );
+    if (
+      channel &&
+      (pending.run.integrationId !== channel.integrationId ||
+        pending.run.channelInstanceId !== channel.channelInstanceId)
+    )
+      throw new FaimulusError(
+        "INTERACTION_REQUEST_FORBIDDEN",
+        "Interaction request does not belong to this channel.",
+        "forbidden",
+      );
+    const normalizedResponse = normalizeInteractionResponse(
+      pending.checkpoint.request,
+      response,
+    );
+    const problem = validateInteractionResponse(
+      pending.checkpoint.request,
+      normalizedResponse,
+    );
+    if (problem)
+      throw new FaimulusError(
+        "INTERACTION_RESPONSE_INVALID",
+        problem,
+        "invalid-input",
+      );
+    const claimed = await this.options.store.claimInteractionRequest(id);
+    if (!claimed)
+      throw new FaimulusError(
+        "INTERACTION_REQUEST_CONFLICT",
+        "Interaction request is already being resolved.",
+        "conflict",
+      );
+    try {
+      await this.options.store.markRunning(claimed.run.id);
+      for (const question of interactionQuestions(pending.checkpoint.request))
+        if (question.kind === "approval")
+          await this.publish(claimed.run.id, "permission.approval", {
+            requestId: id,
+            toolCall: question.toolCall,
+            response: normalizedResponse,
+            channel,
+          });
+      const gate = claimed.run.debug
+        ? new DebugGate(
+            claimed.run.id,
+            this.options.store,
+            {
+              release: () => undefined,
+              acquire: async () => undefined,
+            },
+            (runId, type, payload) => this.publish(runId, type, payload),
+            true,
+          )
+        : undefined;
+      if (gate) this.gates.set(claimed.run.id, gate);
+      let result: WorkflowRunResult;
+      try {
+        result = await this.options.execution.resume(id, normalizedResponse, {
+          sequential: claimed.run.debug,
+          beforeNode: (nodeId) => gate?.beforeNode(nodeId),
+          onNodeStart: gate
+            ? (nodeId) =>
+                this.publish(claimed.run.id, "node.started", { nodeId })
+            : undefined,
+          onNodeEnd: gate
+            ? (nodeId, envelope) =>
+                this.publishNodeEnd(claimed.run.id, nodeId, envelope)
+            : undefined,
+        });
+      } finally {
+        if (gate) this.gates.delete(claimed.run.id);
+      }
+      await this.publishResumedNodeEvents(
+        (await this.options.store.find(claimed.run.id))!,
+        result,
+      );
+      await this.options.store.complete(claimed.run.id, result.status, {
+        result,
+        continuationId:
+          result.finalEnvelope.status === "suspended"
+            ? result.finalEnvelope.continuationId
+            : undefined,
+      });
+      this.resolvedInteractionRequests.add(id);
+      await this.options.store.deleteInteractionRequest(id);
+      if (claimed.broadcasted)
+        this.options.applicationEvents?.publish(
+          "interaction-request.resolved",
+          {
+            requestId: id,
+            runId: claimed.run.id,
+            private: claimed.private,
+            broadcasted: claimed.broadcasted,
+          },
+        );
+      const run = (await this.options.store.find(claimed.run.id))!;
+      await this.publishSettled(run);
+      this.options.log.info(
+        {
+          asyncRunId: run.id,
+          continuationId: id,
+          status: run.status,
+        },
+        "interaction request resolved",
+      );
+      this.wake();
+      return run;
+    } catch (error) {
+      if (error instanceof RunCancelledError) {
+        await this.options.store.complete(claimed.run.id, "cancelled", {});
+        this.resolvedInteractionRequests.add(id);
+        await this.options.store.deleteInteractionRequest(id);
+        const run = (await this.options.store.find(claimed.run.id))!;
+        await this.publishSettled(run);
+        this.wake();
+        return run;
+      }
+      await this.options.store.releaseInteractionRequest(id);
+      this.options.log.warn(
+        { err: error, asyncRunId: claimed.run.id, continuationId: id },
+        "interaction request resolution failed",
+      );
+      throw error;
+    }
+  }
+
+  private async publishResumedNodeEvents(
+    run: AsyncRunRecord,
+    result: WorkflowRunResult,
+  ): Promise<void> {
+    const published = new Set<string>();
+    const suspendedNodeId = Object.entries(run.nodeStates).find(
+      ([, state]) => state.state === "suspended",
+    )?.[0];
+
+    if (suspendedNodeId) {
+      const envelope =
+        result.nodes[suspendedNodeId] ??
+        (result.finalNodeId === suspendedNodeId
+          ? result.finalEnvelope
+          : {
+              status: "success" as const,
+              output: result.context?.nodes[suspendedNodeId]?.output,
+              metadata: result.context?.nodes[suspendedNodeId]?.metadata,
+            });
+      await this.publishNodeEnd(run.id, suspendedNodeId, envelope);
+      published.add(suspendedNodeId);
+    }
+
+    for (const [nodeId, envelope] of Object.entries(result.nodes)) {
+      if (published.has(nodeId)) continue;
+      const previousState = run.nodeStates[nodeId]?.state;
+      if (previousState === "completed" || previousState === "failed") continue;
+      if (previousState !== "suspended")
+        await this.publish(run.id, "node.started", { nodeId });
+      await this.publishNodeEnd(run.id, nodeId, envelope);
+    }
+  }
+
+  private async publishNodeEnd(
+    runId: string,
+    nodeId: string,
+    envelope: NodeExecutionEnvelope,
+  ): Promise<void> {
+    await this.publish(
+      runId,
+      envelope.status === "failure"
+        ? "node.failed"
+        : envelope.status === "suspended"
+          ? "node.suspended"
+          : "node.completed",
+      {
+        nodeId,
+        status: envelope.status,
+        output: envelope.output,
+        route: envelopeRoute(envelope),
+        durationMs: envelope.metadata?.durationMs,
+        error: envelope.status === "failure" ? envelope.error : undefined,
+      },
+    );
+  }
+
+  private async publish(
+    runId: string,
+    type: string,
+    payload: Record<string, unknown>,
+  ): Promise<void> {
+    if (type === "__existing") {
+      const event = payload["event"] as RunEvent;
+      this.options.eventHub.broadcast(event);
+      return;
+    }
+    const event = await this.options.store.appendEvent(runId, type, payload);
+    this.options.eventHub.broadcast(event);
+  }
+
+  private async execute(
+    run: AsyncRunRecord,
+    slot: AsyncExecutionSlot,
+  ): Promise<{
+    status: "success" | "failure" | "suspended";
+    result: WorkflowRunResult;
+    continuationId?: string;
+  }> {
+    // Dispatcher calls this once a queued run is claimed and capacity is held.
+    // This method handles lifecycle/event choreography around execution, while
+    // WorkflowExecutionService provides the runtime execution options.
+    const flowPath = path.resolve(this.options.workflowRoot, run.flowPath);
+    const workflow = await loadWorkflow(flowPath, {
+      rootDir: this.options.workflowRoot,
+    });
+    const log = this.options.log.child({
+      asyncRunId: run.id,
+      originalRequestId: run.requestId,
+    });
+    logWorkflowStart(log, flowPath, workflow);
+    const completed = Object.entries(run.nodeStates).filter(
+      ([, node]) => node.state === "completed" && !node.error,
+    );
+    const resumedNodes = Object.fromEntries(
+      completed.map(([nodeId, node]) => [
+        nodeId,
+        {
+          status: "success" as const,
+          output: node.output,
+          route: node.route,
+          metadata: { durationMs: node.durationMs },
+        },
+      ]),
+    );
+    const resumed = completed.at(-1);
+    const gate = run.debug
+      ? new DebugGate(
+          run.id,
+          this.options.store,
+          slot,
+          (id, type, payload) => this.publish(id, type, payload),
+          !!resumed,
+        )
+      : undefined;
+    if (gate) this.gates.set(run.id, gate);
+    await this.publish(run.id, "run.started", { status: "running" });
+    for (const node of workflow.nodes)
+      if (!run.nodeStates[node.id])
+        await this.publish(run.id, "node.queued", { nodeId: node.id });
+    let result: WorkflowRunResult;
+    try {
+      result = await this.options.execution.withCatalog(
+        async (
+          catalog,
+          remoteToolsets,
+          modelCatalog,
+          remoteModels,
+          toolPolicies,
+        ) => {
+          const base = await this.options.execution.baseOptions(
+            log,
+            workflow,
+            catalog,
+            remoteToolsets,
+            modelCatalog,
+            remoteModels,
+            run.permissions,
+            run.authorization,
+            true,
+            toolPolicies,
+            (decision, argumentsValue) =>
+              this.publish(run.id, "permission.decision", {
+                ...decision,
+                arguments: argumentsValue,
+                trigger: run.authorization?.trigger ?? "internal",
+                principal: run.authorization?.principal,
+              }),
+            run.sessionId,
+            run.interactionRequest,
+          );
+          // This is where the queued run, including a scheduled run, starts the workflow.
+          return runWorkflow(workflow, run.input, {
+            ...base,
+            sequential: run.debug,
+            ...(resumed
+              ? {
+                  resumeFrom: {
+                    nodeId: resumed[0],
+                    envelope: resumedNodes[resumed[0]],
+                    nodes: resumedNodes,
+                  },
+                }
+              : {}),
+            beforeNode: (nodeId) => gate?.beforeNode(nodeId),
+            onNodeStart: async (nodeId) => {
+              base.onNodeStart(nodeId);
+              await this.publish(run.id, "node.started", { nodeId });
+            },
+            onNodeEnd: async (nodeId, envelope) => {
+              base.onNodeEnd(nodeId, envelope);
+              await this.publish(
+                run.id,
+                envelope.status === "failure"
+                  ? "node.failed"
+                  : envelope.status === "suspended"
+                    ? "node.suspended"
+                    : "node.completed",
+                {
+                  nodeId,
+                  status: envelope.status,
+                  output: envelope.output,
+                  route: envelopeRoute(envelope),
+                  durationMs: envelope.metadata?.durationMs,
+                  error:
+                    envelope.status === "failure" ? envelope.error : undefined,
+                },
+              );
+            },
+          });
+        },
+      );
+    } finally {
+      this.gates.delete(run.id);
+    }
+    for (const node of workflow.nodes)
+      if (!result.nodes[node.id])
+        await this.publish(run.id, "node.skipped", { nodeId: node.id });
+    logWorkflowFinish(log, flowPath, result);
+    const continuationId =
+      result.finalEnvelope.status === "suspended"
+        ? result.finalEnvelope.continuationId
+        : undefined;
+    return { status: result.status, result, continuationId };
+  }
+}
+
+function normalizeInteractionResponse(
+  request: InteractionRequest,
+  response: unknown,
+): unknown {
+  if (request.questions.length !== 1 || !isRecord(response)) return response;
+  const question = request.questions[0];
+  return Object.hasOwn(response, question.id)
+    ? response[question.id]
+    : response;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

@@ -1,0 +1,59 @@
+{
+  "name": "@faimulus/core",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Faimulus workflow execution engine",
+  "license": "ISC",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/faimulus/faimulus.git",
+    "directory": "projects/core"
+  },
+  "bugs": {
+    "url": "https://github.com/faimulus/faimulus/issues"
+  },
+  "homepage": "https://faimulus.github.io/faimulus/",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "type": "commonjs",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "require": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./application": {
+      "types": "./dist/application/index.d.ts",
+      "require": "./dist/application/index.js",
+      "default": "./dist/application/index.js"
+    },
+    "./sqlite": {
+      "types": "./dist/persistence/sqlite/index.d.ts",
+      "require": "./dist/persistence/sqlite/index.js",
+      "default": "./dist/persistence/sqlite/index.js"
+    }
+  },
+  "scripts": {
+    "build": "node ../../scripts/clean-project-build.mjs core && tsc -p tsconfig.build.json && node ../../scripts/prepare-package.mjs core",
+    "check": "tsc -p tsconfig.json --noEmit",
+    "pretest": "npm run build -w @faimulus/driver-sdk",
+    "test": "vitest run --config vitest.config.ts"
+  },
+  "dependencies": {
+    "@faimulus/driver-sdk": "0.0.0",
+    "ajv": "^8.18.0",
+    "esbuild": "^0.28.1",
+    "typescript": "~5.9.3",
+    "yaml": "^2.9.0",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "tsx": "^4.23.0",
+    "vitest": "^4.1.10"
+  }
+}

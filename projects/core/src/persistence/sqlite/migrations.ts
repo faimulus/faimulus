@@ -1,0 +1,155 @@
+import type { DatabaseSync } from "node:sqlite";
+
+export function migrateRunDatabase(database: DatabaseSync): void {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS async_runs (
+      id TEXT PRIMARY KEY, flow_path TEXT NOT NULL, input_json TEXT NOT NULL, status TEXT NOT NULL,
+      request_id TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      started_at TEXT, finished_at TEXT, result_json TEXT, error_json TEXT, continuation_id TEXT,
+      callback_url TEXT, callback_status TEXT, callback_attempts INTEGER NOT NULL DEFAULT 0,
+      callback_next_attempt_at TEXT, callback_last_error TEXT,
+      debug INTEGER NOT NULL DEFAULT 0, pause_state_json TEXT,
+      schedule_id TEXT, scheduled_for TEXT, source_key TEXT,
+      integration_id TEXT, channel_instance_id TEXT, message_id TEXT,
+      interaction_request_json TEXT NOT NULL DEFAULT '{"private":false,"broadcasted":false}',
+      permissions_json TEXT NOT NULL DEFAULT '[]',
+      authorization_json TEXT, session_id TEXT
+    );
+    CREATE INDEX IF NOT EXISTS async_runs_queue ON async_runs(status, created_at);
+    CREATE INDEX IF NOT EXISTS async_runs_callbacks ON async_runs(callback_status, callback_next_attempt_at);
+    CREATE INDEX IF NOT EXISTS async_runs_flow_status_created ON async_runs(flow_path, status, created_at);
+    CREATE TABLE IF NOT EXISTS workflow_checkpoints (
+      id TEXT PRIMARY KEY, checkpoint_json TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS run_events (
+      run_id TEXT NOT NULL REFERENCES async_runs(id) ON DELETE CASCADE, sequence INTEGER NOT NULL,
+      type TEXT NOT NULL, timestamp TEXT NOT NULL, payload_json TEXT NOT NULL,
+      PRIMARY KEY (run_id, sequence)
+    );
+    CREATE TABLE IF NOT EXISTS interaction_requests (
+      id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL REFERENCES async_runs(id) ON DELETE CASCADE,
+      private INTEGER NOT NULL,
+      broadcasted INTEGER NOT NULL,
+      state TEXT NOT NULL DEFAULT 'pending',
+      delivery_status TEXT,
+      delivery_attempts INTEGER NOT NULL DEFAULT 0,
+      delivery_next_attempt_at TEXT,
+      delivery_last_error TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS interaction_requests_delivery
+      ON interaction_requests(delivery_status, delivery_next_attempt_at);
+  `);
+  database.exec(
+    "CREATE INDEX IF NOT EXISTS async_runs_session ON async_runs(session_id, created_at)",
+  );
+  database.exec(
+    "CREATE INDEX IF NOT EXISTS async_runs_schedule_status ON async_runs(schedule_id, status)",
+  );
+  database.exec(
+    "CREATE UNIQUE INDEX IF NOT EXISTS async_runs_source_key ON async_runs(source_key) WHERE source_key IS NOT NULL",
+  );
+}
+
+export function migrateScheduleDatabase(database: DatabaseSync): void {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS schedules (
+      id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, input_json TEXT NOT NULL,
+      timing_json TEXT NOT NULL, enabled INTEGER NOT NULL, next_run_at TEXT,
+      last_triggered_at TEXT, last_run_id TEXT, skipped_occurrences INTEGER NOT NULL DEFAULT 0,
+      error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS schedules_due ON schedules(enabled, next_run_at);
+  `);
+  const columns = database
+    .prepare("PRAGMA table_info(schedules)")
+    .all() as Array<{ name: string }>;
+  if (!columns.some(({ name }) => name === "authorization_json"))
+    database.exec("ALTER TABLE schedules ADD COLUMN authorization_json TEXT");
+  if (!columns.some(({ name }) => name === "interaction_request_json"))
+    database.exec(
+      `ALTER TABLE schedules ADD COLUMN interaction_request_json
+       TEXT NOT NULL DEFAULT '{"private":false,"broadcasted":true}'`,
+    );
+}
+
+export function migrateAuthorizationDatabase(database: DatabaseSync): void {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS principal_grants (
+      principal_id TEXT NOT NULL,
+      capability_id TEXT NOT NULL,
+      tool TEXT NOT NULL,
+      arguments_json TEXT,
+      PRIMARY KEY (principal_id, capability_id, tool)
+    );
+  `);
+}
+
+export function migrateLeaseDatabase(database: DatabaseSync): void {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS runtime_leases (
+      resource_type TEXT NOT NULL,
+      resource_id TEXT NOT NULL,
+      owner_id TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      renewed_at TEXT NOT NULL,
+      PRIMARY KEY (resource_type, resource_id)
+    );
+  `);
+}
+
+export function migrateChannelDatabase(database: DatabaseSync): void {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS channel_instances (
+      id TEXT PRIMARY KEY,
+      driver_type TEXT NOT NULL,
+      enabled INTEGER NOT NULL,
+      config_json TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS channel_values (
+      instance_id TEXT NOT NULL REFERENCES channel_instances(id) ON DELETE CASCADE,
+      key TEXT NOT NULL,
+      value_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (instance_id, key)
+    );
+    CREATE TABLE IF NOT EXISTS channel_secrets (
+      instance_id TEXT NOT NULL REFERENCES channel_instances(id) ON DELETE CASCADE,
+      key TEXT NOT NULL,
+      encrypted_value TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (instance_id, key)
+    );
+    CREATE TABLE IF NOT EXISTS channel_completions (
+      instance_id TEXT NOT NULL REFERENCES channel_instances(id) ON DELETE CASCADE,
+      run_id TEXT NOT NULL,
+      completed_at TEXT NOT NULL,
+      PRIMARY KEY (instance_id, run_id)
+    );
+    CREATE TABLE IF NOT EXISTS channel_outbound_requests (
+      instance_id TEXT NOT NULL REFERENCES channel_instances(id) ON DELETE CASCADE,
+      request_id TEXT NOT NULL,
+      receipt_json TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (instance_id, request_id)
+    );
+    CREATE TABLE IF NOT EXISTS channel_events (
+      instance_id TEXT NOT NULL REFERENCES channel_instances(id) ON DELETE CASCADE,
+      event_id TEXT NOT NULL,
+      handled_at TEXT NOT NULL,
+      PRIMARY KEY (instance_id, event_id)
+    );
+  `);
+}
+
+export function migrateApplicationEventDatabase(database: DatabaseSync): void {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS application_events (
+      sequence INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL,
+      timestamp TEXT NOT NULL, payload_json TEXT NOT NULL
+    );
+  `);
+}

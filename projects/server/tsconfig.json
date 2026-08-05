@@ -1,0 +1,19 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "references": [
+    { "path": "../driver-sdk/tsconfig.build.json" },
+    { "path": "../core/tsconfig.build.json" }
+  ],
+  "compilerOptions": {
+    "rootDir": ".",
+    "noEmit": true,
+    "types": ["node", "vitest/globals"],
+    "ignoreDeprecations": "5.0",
+    "paths": {
+      "@faimulus/driver-sdk": ["../driver-sdk/src/index.ts"],
+      "@faimulus/core/application": ["../core/src/application/index.ts"],
+      "@faimulus/core": ["../core/src/index.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "tests/**/*.test.ts"]
+}

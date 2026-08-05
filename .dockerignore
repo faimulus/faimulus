@@ -1,0 +1,41 @@
+# Dependencies and package manager artifacts
+node_modules
+**/node_modules
+.npm
+
+# Build and test outputs
+dist
+**/dist
+coverage
+**/coverage
+.angular
+.cache
+.tmp
+**/.vitepress/.temp
+**/.vitepress/cache
+**/.vitepress/dist
+projects/docs/content/reference/typescript
+out-tsc
+*.tsbuildinfo
+
+# Logs and runtime junk
+*.log
+npm-debug.log*
+workspace/memory
+
+# VCS and editor metadata
+.git
+.gitignore
+.vscode
+.idea
+.DS_Store
+Thumbs.db
+*.swp
+
+# Local workspace tooling and archives
+.dzaamek
+
+# Env files
+.env
+.env.*
+!.env.example

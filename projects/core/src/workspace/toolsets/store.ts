@@ -1,0 +1,305 @@
+import path from "node:path";
+import type {
+  McpStreamableHttpProvider,
+  ToolPolicyRecord,
+  ToolsetRecord,
+  ToolsetRegistryStore,
+} from "./contracts";
+import { loadYaml, type Environment } from "../../utils/yaml";
+
+interface ToolsetConfiguration {
+  label: string;
+  provider: McpStreamableHttpProvider;
+  enabled: boolean;
+  policies: Record<string, ToolPolicyRecord["action"]>;
+}
+
+const NAME_PATTERN = /^[a-z][a-z0-9_-]{0,62}$/;
+const POLICY_ACTIONS = new Set<ToolPolicyRecord["action"]>([
+  "allow",
+  "ask",
+  "deny",
+]);
+
+/** Persists and retrieves workspace toolset registry data. */
+export class WorkspaceToolsetRegistryStore implements ToolsetRegistryStore {
+  private constructor(
+    private readonly records: readonly ToolsetRecord[],
+    private readonly policies: readonly ToolPolicyRecord[],
+  ) {}
+
+  /** Performs the load operation for the workspace toolset registry store. */
+  static async load(
+    workspaceRoot: string,
+    environment: Environment = {},
+  ): Promise<WorkspaceToolsetRegistryStore> {
+    const configFilename = path.join(workspaceRoot, "config", "toolsets.yaml");
+    const document = await loadYaml(configFilename, environment);
+    const configurations = parseToolsets(document, configFilename);
+    const records: ToolsetRecord[] = [];
+    const policies: ToolPolicyRecord[] = [];
+    for (const [name, toolset] of configurations) {
+      records.push({
+        name,
+        label: toolset.label,
+        provider: structuredClone(toolset.provider),
+        enabled: toolset.enabled,
+      });
+      for (const [toolName, action] of Object.entries(toolset.policies))
+        policies.push({ toolsetName: name, toolName, action });
+    }
+    return new WorkspaceToolsetRegistryStore(records, policies);
+  }
+
+  /** Returns all entries currently visible to the workspace toolset registry store. */
+  async list(): Promise<ToolsetRecord[]> {
+    return this.records.map((record) => structuredClone(record));
+  }
+
+  /** Returns the requested entry from the workspace toolset registry store. */
+  async get(name: string): Promise<ToolsetRecord | undefined> {
+    const record = this.records.find((entry) => entry.name === name);
+    return record ? structuredClone(record) : undefined;
+  }
+
+  /** Returns policies available to the workspace toolset registry store. */
+  async listPolicies(): Promise<ToolPolicyRecord[]> {
+    return this.policies.map((policy) => structuredClone(policy));
+  }
+
+  /** Releases resources owned by the workspace toolset registry store. */
+  close(): void {}
+}
+
+function parseToolsets(
+  value: unknown,
+  filename: string,
+): Map<string, ToolsetConfiguration> {
+  const root = requireObject(value, filename, "$", "must be an object");
+  requireKeys(root, ["version", "toolsets"], filename, "$");
+  if (root.version !== 1) invalid(filename, "$.version", "must equal 1");
+  const rawToolsets = requireObject(
+    root.toolsets,
+    filename,
+    "$.toolsets",
+    "must be an object",
+  );
+  const result = new Map<string, ToolsetConfiguration>();
+  for (const [name, raw] of Object.entries(rawToolsets)) {
+    validateToolsetName(name, filename, `$.toolsets.${name}`);
+    const entry = requireObject(
+      raw,
+      filename,
+      `$.toolsets.${name}`,
+      "must be an object",
+    );
+    requireKeys(
+      entry,
+      ["label", "provider", "enabled", "policies"],
+      filename,
+      `$.toolsets.${name}`,
+    );
+    if (typeof entry.label !== "string" || !entry.label.trim())
+      invalid(
+        filename,
+        `$.toolsets.${name}.label`,
+        "must be a non-empty string",
+      );
+    result.set(name, {
+      label: entry.label.trim(),
+      provider: parseProvider(
+        entry.provider,
+        filename,
+        `$.toolsets.${name}.provider`,
+      ),
+      enabled: parseEnabled(
+        entry.enabled,
+        filename,
+        `$.toolsets.${name}.enabled`,
+      ),
+      policies: parsePolicies(
+        entry.policies,
+        filename,
+        `$.toolsets.${name}.policies`,
+      ),
+    });
+  }
+  return result;
+}
+
+function validateToolsetName(
+  name: string,
+  filename: string,
+  configurationPath: string,
+): void {
+  if (!NAME_PATTERN.test(name))
+    invalid(filename, configurationPath, "toolset name is invalid");
+  if (name.includes("/"))
+    invalid(filename, configurationPath, "toolset name must be slash-free");
+  if (name === "workflow")
+    invalid(filename, configurationPath, "toolset name 'workflow' is reserved");
+}
+
+function parseProvider(
+  value: unknown,
+  filename: string,
+  configurationPath: string,
+): McpStreamableHttpProvider {
+  const provider = requireObject(
+    value,
+    filename,
+    configurationPath,
+    "must be an object",
+  );
+  requireAllowedKeys(
+    provider,
+    ["type", "endpointUrl", "authToken"],
+    filename,
+    configurationPath,
+  );
+  requirePresentKeys(
+    provider,
+    ["type", "endpointUrl"],
+    filename,
+    configurationPath,
+  );
+  if (provider.type !== "mcp-streamable-http")
+    invalid(
+      filename,
+      `${configurationPath}.type`,
+      `unsupported toolset provider '${String(provider.type)}'`,
+    );
+  if (typeof provider.endpointUrl !== "string" || !provider.endpointUrl.trim())
+    invalid(
+      filename,
+      `${configurationPath}.endpointUrl`,
+      "must be a non-empty string",
+    );
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(provider.endpointUrl.trim());
+  } catch (error) {
+    invalid(filename, `${configurationPath}.endpointUrl`, errorMessage(error));
+  }
+  if (!["http:", "https:"].includes(parsedUrl.protocol))
+    invalid(
+      filename,
+      `${configurationPath}.endpointUrl`,
+      "must use http or https",
+    );
+  if (
+    provider.authToken !== undefined &&
+    typeof provider.authToken !== "string"
+  )
+    invalid(filename, `${configurationPath}.authToken`, "must be a string");
+  const authToken =
+    typeof provider.authToken === "string"
+      ? provider.authToken.trim() || undefined
+      : undefined;
+  return {
+    type: "mcp-streamable-http",
+    endpointUrl: provider.endpointUrl.trim(),
+    authToken,
+  };
+}
+
+function parseEnabled(
+  value: unknown,
+  filename: string,
+  configurationPath: string,
+): boolean {
+  if (typeof value !== "boolean")
+    invalid(filename, configurationPath, "must be a boolean");
+  return value;
+}
+
+function parsePolicies(
+  value: unknown,
+  filename: string,
+  configurationPath: string,
+): Record<string, ToolPolicyRecord["action"]> {
+  const policies = requireObject(
+    value,
+    filename,
+    configurationPath,
+    "must be an object",
+  );
+  const result: Record<string, ToolPolicyRecord["action"]> = {};
+  for (const [toolName, action] of Object.entries(policies)) {
+    if (!toolName || toolName.includes("/"))
+      invalid(
+        filename,
+        `${configurationPath}.${toolName}`,
+        "tool name must be a non-empty slash-free string",
+      );
+    if (
+      typeof action !== "string" ||
+      !POLICY_ACTIONS.has(action as ToolPolicyRecord["action"])
+    )
+      invalid(
+        filename,
+        `${configurationPath}.${toolName}`,
+        "must be one of allow, ask, or deny",
+      );
+    result[toolName] = action as ToolPolicyRecord["action"];
+  }
+  return result;
+}
+
+function requireObject(
+  value: unknown,
+  filename: string,
+  configurationPath: string,
+  message: string,
+): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    invalid(filename, configurationPath, message);
+  return value as Record<string, unknown>;
+}
+
+function requireKeys(
+  value: Record<string, unknown>,
+  keys: readonly string[],
+  filename: string,
+  configurationPath: string,
+): void {
+  requireAllowedKeys(value, keys, filename, configurationPath);
+  requirePresentKeys(value, keys, filename, configurationPath);
+}
+
+function requireAllowedKeys(
+  value: Record<string, unknown>,
+  keys: readonly string[],
+  filename: string,
+  configurationPath: string,
+): void {
+  const allowed = new Set(keys);
+  for (const key of Object.keys(value))
+    if (!allowed.has(key))
+      invalid(filename, `${configurationPath}.${key}`, "is not supported");
+}
+
+function requirePresentKeys(
+  value: Record<string, unknown>,
+  keys: readonly string[],
+  filename: string,
+  configurationPath: string,
+): void {
+  for (const key of keys)
+    if (!(key in value))
+      invalid(filename, `${configurationPath}.${key}`, "is required");
+}
+
+function invalid(
+  filename: string,
+  configurationPath: string,
+  message: string,
+): never {
+  throw new Error(
+    `Invalid workspace configuration '${filename}' at ${configurationPath}: ${message}`,
+  );
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
