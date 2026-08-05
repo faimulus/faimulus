@@ -39,6 +39,10 @@ With the appropriate workflows, drivers, and tools, Faimulus can:
 
 Faimulus supplies the orchestration runtime and extension contracts; the workflows, drivers, and tools you give it determine the application it becomes. For example, it can power assistants, document-processing pipelines, scheduled automations, tool-using agents, and interactive business processes.
 
+## Quick start
+
+Explore Faimulus with the [Faimulus sample app](https://github.com/faimulus/faimulus-sample-app).
+
 ## Documentation
 
 The complete documentation is published at
