@@ -169,6 +169,7 @@ jobs:
             git clean -ffdx
             cp "${deployment_config}" projects/docs/content/.vitepress/config.ts
             npm ci
+            npm run build:driver-sdk
             DOCS_BASE="/faimulus/${version}/" DOCS_VERSION="${version}" \
               npm run build:docs
             mkdir -p "${artifact}/${version}"
@@ -183,6 +184,7 @@ jobs:
           git clean -ffdx
           cp "${deployment_config}" projects/docs/content/.vitepress/config.ts
           npm ci
+          npm run build:driver-sdk
           DOCS_BASE="/faimulus/" DOCS_VERSION="Latest (${latest_version})" \
             npm run build:docs
           cp -a projects/docs/content/.vitepress/dist/. "${artifact}/"
