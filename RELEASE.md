@@ -67,12 +67,25 @@ Before the first release:
 
 1. Confirm that the npm account or organization owns the `@faimulus` scope and
    can publish `@faimulus/driver-sdk`.
-2. Create a granular npm automation token limited to those packages.
+2. Create a granular npm automation token with permission to publish the
+   package.
 3. Add the token as the GitHub Actions repository secret `NPM_TOKEN`.
+4. Run the first release. The publish step receives the secret as
+   `NODE_AUTH_TOKEN`; this initial publication creates the package on npm.
+
+After the package exists, open `@faimulus/driver-sdk` on npmjs.com and configure
+**Settings > Trusted Publisher** for GitHub Actions with organization
+`faimulus`, repository `faimulus`, workflow filename `release-npm.yml`, no
+environment, and the `npm publish` action. Then remove the `NODE_AUTH_TOKEN`
+environment block from `release-npm.yml`. Keep the workflow's `id-token: write`
+permission, which allows npm to authenticate the workflow through OIDC and
+automatically generate provenance. After one successful trusted publication,
+delete the `NPM_TOKEN` GitHub secret and revoke its npm token.
 
 Never commit a token-bearing `.npmrc`. The root `.npmrc` path is ignored for
-local credentials; GitHub Actions provides authentication only to the publish
-step through `NODE_AUTH_TOKEN`.
+local credentials. Trusted Publishing requires npm CLI 11.5.1 or newer, Node.js
+22.14.0 or newer, and a GitHub-hosted runner; the workflow uses Node.js 24 and
+`ubuntu-latest`.
 
 ## Server container
 
