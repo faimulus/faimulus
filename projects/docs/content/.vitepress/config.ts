@@ -65,6 +65,27 @@ export default defineConfig({
       { text: "Guide", link: "/guide/quick-start" },
       { text: "Operations", link: "/operations/deployment" },
       { text: "API", link: "/reference/http-api" },
+      {
+        text: "Ecosystem",
+        items: [
+          {
+            text: "GitHub repository",
+            link: "https://github.com/faimulus/faimulus",
+          },
+          {
+            text: "Sample app",
+            link: "https://github.com/faimulus/faimulus-sample-app",
+          },
+          {
+            text: "npm package",
+            link: "https://www.npmjs.com/package/@faimulus/driver-sdk",
+          },
+          {
+            text: "Docker image",
+            link: "https://hub.docker.com/r/faimulus/server",
+          },
+        ],
+      },
       ...(versionSelector ? [versionSelector] : []),
     ],
     sidebar: {

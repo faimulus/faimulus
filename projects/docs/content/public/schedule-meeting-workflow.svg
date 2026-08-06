@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="2208" height="500" viewBox="0 0 2208 500" role="img" aria-labelledby="title description">
+  <title id="title">Schedule meeting workflow, left to right</title>
+  <desc id="description">The schedule-meeting flow runs from left to right and returns a user-facing response after event creation or declined approval.</desc>
+  <defs>
+    <filter id="node-shadow" x="-30%" y="-50%" width="160%" height="200%">
+      <feDropShadow dx="0" dy="7" stdDeviation="8" flood-color="#000000" flood-opacity="0.18"/>
+    </filter>
+    <marker id="workflow-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#292b7a"/>
+    </marker>
+    <style>
+      .edge { fill: none; stroke: #292b7a; stroke-width: 2; marker-end: url(#workflow-arrow); }
+      .route { fill: #121336; font: 700 11px Inter, "Segoe UI", sans-serif; paint-order: stroke; stroke: #f3f4f6; stroke-width: 5px; text-anchor: middle; }
+      .card { fill: #f9fafb; stroke-width: 2; filter: url(#node-shadow); }
+      .label { fill: #133528; font: 700 13px Inter, "Segoe UI", sans-serif; }
+      .type { fill: #121336; font: 400 11px Inter, "Segoe UI", sans-serif; }
+      .icon { font: 400 18px Inter, "Segoe UI Symbol", "Segoe UI", sans-serif; text-anchor: middle; dominant-baseline: central; }
+      .start { fill: #2a795c; }
+      .start-text { fill: #f0f4f3; font: 700 9px Inter, "Segoe UI", sans-serif; text-anchor: middle; }
+      .outcome-title { fill: #713f12; font: 700 9px Inter, "Segoe UI", sans-serif; }
+      .outcome-text { fill: #133528; font: 400 11px Inter, "Segoe UI", sans-serif; }
+    </style>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="2207" height="499" rx="12" fill="#f3f4f6" stroke="#e5e7eb"/>
+
+  <g aria-hidden="true">
+    <path class="edge" d="M 159 200 C 159 170, 159 164, 159 134"/>
+    <text class="route" x="198" y="171">interaction</text>
+    <path class="edge" d="M 64 90 C 24 90, 24 242, 64 242"/>
+    <path class="edge" d="M 254 242 C 294 242, 294 242, 334 242"/>
+    <text class="route" x="294" y="230">final</text>
+    <path class="edge" d="M 524 242 C 564 242, 564 242, 604 242"/>
+    <path class="edge" d="M 794 242 C 834 242, 834 242, 874 242"/>
+    <path class="edge" d="M 1064 242 C 1104 242, 1104 242, 1144 242"/>
+    <path class="edge" d="M 1334 242 C 1374 242, 1374 242, 1414 242"/>
+    <path class="edge" d="M 1604 242 C 1644 242, 1644 242, 1684 242"/>
+    <text class="route" x="1644" y="230">yes</text>
+    <path class="edge" d="M 1509 284 C 1509 340, 2049 340, 2049 284"/>
+    <text class="route" x="1779" y="332">no</text>
+    <path class="edge" d="M 1874 242 C 1914 242, 1914 242, 1954 242"/>
+  </g>
+
+  <g aria-label="Not approved response: The meeting was not created because you did not approve it">
+    <path d="M 1779 340 V 370" fill="none" stroke="#ca8a04" stroke-width="2"/>
+    <rect x="1579" y="370" width="400" height="72" rx="10" fill="#f9fafb" stroke="#ca8a04" stroke-width="2" filter="url(#node-shadow)"/>
+    <text class="outcome-title" x="1593" y="390">NOT APPROVED RESPONSE</text>
+    <text class="outcome-text" x="1593" y="411">The meeting was not created because you did not approve it.</text>
+    <text class="outcome-text" x="1593" y="427">The response is returned without creating an event.</text>
+  </g>
+
+  <g transform="translate(64 200)" aria-label="Agent request node Understand request, start">
+    <rect x="-3" y="-3" width="196" height="90" rx="15" fill="none" stroke="#86d5b8" stroke-width="3"/>
+    <rect class="card" width="190" height="84" rx="12" stroke="#9333ea"/>
+    <rect x="12" y="25" width="34" height="34" rx="8" fill="#f3e8ff"/>
+    <text class="icon" x="29" y="42" fill="#9333ea">◆</text>
+    <text class="label" x="56" y="39">Understand request</text>
+    <text class="type" x="56" y="57">Agent request</text>
+    <rect class="start" x="143" y="-9" width="39" height="18" rx="9"/>
+    <text class="start-text" x="162.5" y="3">START</text>
+  </g>
+
+  <g transform="translate(64 50)" aria-label="Interaction input node Ask for missing information">
+    <rect class="card" width="190" height="84" rx="12" stroke="#2563eb"/>
+    <rect x="12" y="25" width="34" height="34" rx="8" fill="#dbeafe"/>
+    <text class="icon" x="29" y="42" fill="#2563eb">♙</text>
+    <text class="label" x="56" y="34">Ask for missing</text>
+    <text class="label" x="56" y="49">information</text>
+    <text class="type" x="56" y="66">Interaction input</text>
+  </g>
+
+  <g transform="translate(334 200)" aria-label="Tool call node Check calendar">
+    <rect class="card" width="190" height="84" rx="12" stroke="#34369d"/>
+    <rect x="12" y="25" width="34" height="34" rx="8" fill="#e4e4f3"/>
+    <text class="icon" x="29" y="42" fill="#34369d">⚒</text>
+    <text class="label" x="56" y="39">Check calendar</text>
+    <text class="type" x="56" y="57">Tool call</text>
+  </g>
+
+  <g transform="translate(604 200)" aria-label="Script node Find suitable times">
+    <rect class="card" width="190" height="84" rx="12" stroke="#369b76"/>
+    <rect x="12" y="25" width="34" height="34" rx="8" fill="#dfeee9"/>
+    <text class="icon" x="29" y="42" fill="#369b76">{ }</text>
+    <text class="label" x="56" y="39">Find suitable times</text>
+    <text class="type" x="56" y="57">Script</text>
+  </g>
+
+  <g transform="translate(874 200)" aria-label="LLM prompt node Prepare proposal">
+    <rect class="card" width="190" height="84" rx="12" stroke="#9333ea"/>
+    <rect x="12" y="25" width="34" height="34" rx="8" fill="#f3e8ff"/>
+    <text class="icon" x="29" y="42" fill="#9333ea">✦</text>
+    <text class="label" x="56" y="39">Prepare proposal</text>
+    <text class="type" x="56" y="57">LLM prompt</text>
+  </g>
+
+  <g transform="translate(1144 200)" aria-label="Interaction input node User approval">
+    <rect class="card" width="190" height="84" rx="12" stroke="#2563eb"/>
+    <rect x="12" y="25" width="34" height="34" rx="8" fill="#dbeafe"/>
+    <text class="icon" x="29" y="42" fill="#2563eb">♙</text>
+    <text class="label" x="56" y="39">User approval</text>
+    <text class="type" x="56" y="57">Interaction input</text>
+  </g>
+
+  <g transform="translate(1414 200)" aria-label="Condition node Is approved">
+    <rect class="card" width="190" height="84" rx="12" stroke="#ca8a04"/>
+    <rect x="12" y="25" width="34" height="34" rx="8" fill="#fef9c3"/>
+    <text class="icon" x="29" y="42" fill="#ca8a04">◇</text>
+    <text class="label" x="56" y="39">Is approved</text>
+    <text class="type" x="56" y="57">Condition</text>
+  </g>
+
+  <g transform="translate(1684 200)" aria-label="Tool call node Create event">
+    <rect class="card" width="190" height="84" rx="12" stroke="#34369d"/>
+    <rect x="12" y="25" width="34" height="34" rx="8" fill="#e4e4f3"/>
+    <text class="icon" x="29" y="42" fill="#34369d">⚒</text>
+    <text class="label" x="56" y="39">Create event</text>
+    <text class="type" x="56" y="57">Tool call</text>
+  </g>
+
+  <g transform="translate(1954 200)" aria-label="Script node Return response">
+    <rect class="card" width="190" height="84" rx="12" stroke="#369b76"/>
+    <rect x="12" y="25" width="34" height="34" rx="8" fill="#dfeee9"/>
+    <text class="icon" x="29" y="42" fill="#369b76">{ }</text>
+    <text class="label" x="56" y="39">Return response</text>
+    <text class="type" x="56" y="57">Script</text>
+  </g>
+</svg>

@@ -42,6 +42,34 @@ button:focus-visible {
   max-width: 100%;
 }
 
+.workflow-example-vertical {
+  width: 38.625rem;
+}
+
+.home-workflow-graph {
+  margin: 2.5rem 0 2rem;
+  overflow-x: auto;
+}
+
+.home-workflow-graph img {
+  display: block;
+  min-width: 68rem;
+  width: 100%;
+}
+
+.home-workflow-graph figcaption {
+  margin-top: 0.75rem;
+  color: var(--vp-c-text-2);
+  font-size: 0.875rem;
+  text-align: center;
+}
+
+@media (min-width: 960px) {
+  .VPHome .vp-doc.container {
+    max-width: 1216px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

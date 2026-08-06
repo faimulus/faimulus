@@ -1,5 +1,24 @@
 # Workflow example
 
+## Schedule a meeting
+
+This workflow turns a natural-language meeting request into a calendar event while keeping missing information and final approval with the user.
+
+<img src="../schedule-meeting-workflow-vertical.svg" alt="Schedule meeting workflow" class="architecture-diagram workflow-example-vertical" />
+
+### What this flow does
+
+1. `understand-request` extracts the meeting details. If required information is missing, `ask-for-missing-information` collects it and returns to the same model turn.
+2. `check-calendar` calls the availability tool after the request is complete.
+3. `find-suitable-times` deterministically selects up to three slots that fit the requested duration and date range.
+4. `prepare-proposal` chooses a slot and formats the event details for review.
+5. `user-approval` pauses the workflow for explicit confirmation, and `is-approved` routes the result.
+6. Approved requests call `create-event`; declined requests skip creation. Both routes finish at `return-response` with a user-facing result.
+
+The graph separates model judgment, deterministic code, external side effects, and human decisions into explicit nodes. Routed connections make the interaction loop and the approval boundary visible before the workflow runs.
+
+## Process a chat turn
+
 The diagram below is based on a production-style chat workflow. It shows a common pattern: load state, run one or more model turns, optionally call tools in a loop, rewrite/finalize output, then persist updated state.
 
 <img src="../process-chat-turn.svg" alt="Process chat turn workflow" class="architecture-diagram" />

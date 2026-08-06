@@ -4,6 +4,8 @@ The official container image for the Faimulus HTTP and WebSocket server. It runs
 
 The image is the server runtime, not a complete application. Mount an application workspace containing your workflows, configuration, and optional drivers at `/app/workspace`.
 
+[GitHub repository](https://github.com/faimulus/faimulus) · [Documentation](https://faimulus.github.io/faimulus/) · [Sample app](https://github.com/faimulus/faimulus-sample-app) · [npm package](https://www.npmjs.com/package/@faimulus/driver-sdk)
+
 ## Run
 
 ```sh
@@ -24,5 +26,3 @@ Use `GET /health` for process liveness and `GET /ready` for workspace readiness.
 - `<major>` - newest release in a major series
 - `<major>.<minor>` - newest patch in a minor series
 - `<major>.<minor>.<patch>` - exact release
-
-See the [Faimulus documentation](https://faimulus.github.io/faimulus/) for workspace configuration, deployment, and API details.

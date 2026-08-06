@@ -2,6 +2,8 @@
 
 Faimulus separates unified driver contracts, shared application behavior, and HTTP control-plane concerns. Core owns the reusable runtime and lifecycle; server is its Fastify HTTP/WebSocket adapter.
 
+Faimulus core loads workflow packages, validates their manifests and graphs, and owns durable execution, schedules, callbacks, channels, toolset configuration, and interaction queues. The server exposes that shared runtime through HTTP webhooks, management routes, and WebSocket event streams.
+
 ## Workspace responsibilities
 
 | Workspace              | Responsibility                                                                                                                                             | Persistence                                                           |

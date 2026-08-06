@@ -1,62 +1,112 @@
 # Faimulus <img src="https://img.shields.io/badge/status-BETA-d89b31" alt="BETA badge" />
 
-Faimulus is an npm-based platform for building and orchestrating AI-powered applications with explicit, durable workflows. It combines AI models with deterministic code, tools, memory, and external integrations, while keeping the application's behavior defined and controlled by the workflow.
+Build AI-powered applications as explicit, durable workflows that combine model reasoning with deterministic code, tools, memory, and human input.
 
-## How you can help
+[![Documentation](https://img.shields.io/badge/Documentation-Read-2563eb?style=for-the-badge)](https://faimulus.github.io/faimulus/)
+[![Quick start](https://img.shields.io/badge/Quick_start-Get_running-15803d?style=for-the-badge)](https://faimulus.github.io/faimulus/guide/quick-start)
+[![Sample app](https://img.shields.io/badge/Sample_app-Explore-d97706?style=for-the-badge)](https://github.com/faimulus/faimulus-sample-app)
+[![npm](https://img.shields.io/badge/npm-Driver_SDK-cb3837?style=for-the-badge&logo=npm)](https://www.npmjs.com/package/@faimulus/driver-sdk)
+[![Docker](https://img.shields.io/badge/Docker-Server_image-2496ed?style=for-the-badge&logo=docker)](https://hub.docker.com/r/faimulus/server)
 
-- [Create an issue](../../issues/new) to report a problem or share an idea.
-- [Open a pull request](../../pulls) to suggest an improvement.
-- [Donate with PayPal](https://paypal.me/faimulus) or [support on Ko-fi](https://ko-fi.com/dzaamek) to help fund ongoing maintenance and new features.
+> **Project status: early development (0.x).** Faimulus is usable for experimentation and early integrations, but APIs and workflow schemas may change before 1.0.
 
-## What Faimulus Is
+## Why Faimulus
 
-Faimulus is an application building block rather than a finished end-user product. It lets you define application behavior as versioned workflows made from explicit steps, and use AI models only where model reasoning is useful. This is a good fit for tasks where a single long prompt would be brittle, expensive, or difficult to audit.
+| Faimulus emphasizes       | Instead of                    |
+| ------------------------- | ----------------------------- |
+| Explicit workflow control | Autonomous agent loop         |
+| Small focused model calls | Large prompts                 |
+| Semantic model roles      | Vendor model IDs in workflows |
+| Explicit capabilities     | Unbounded tool access         |
+| Durable workflow state    | In-memory agent execution     |
+| Replaceable drivers       | Provider coupling             |
 
-A workflow can combine deterministic code with models, memories, and controlled access to external tools. Branching, validation, retries, and tool selection stay visible in the workflow graph instead of being hidden inside a prompt. The result is easier to understand, test, and operate, while prompts remain smaller and models have fewer opportunities to drift.
+Complex prompts tend to accumulate branching logic, validation rules, tool instructions, and context until application behavior becomes difficult to understand and test. Faimulus moves that behavior into versioned workflow graphs made from small, focused steps.
 
-Faimulus is designed to be easily extended through drivers. Drivers plug new AI providers, memory backends, tool integrations, and messaging channels into the same runtime contracts, so applications can add or replace infrastructure without changing the workflow engine. Drivers can be packaged with the application workspace, making custom integrations versioned, deployable, and testable alongside the workflows that use them.
+Use models where interpretation or generation adds value, and deterministic nodes where behavior must be predictable. Branches, retries, permissions, interactions, and side effects remain visible in the workflow instead of being hidden in a prompt.
 
-One principle is especially important in Faimulus: workflows target semantic model roles rather than concrete vendor model IDs.
+Workflows request semantic model roles such as `general`, `router`, or `classification`, while deployment configuration maps those roles to provider-backed models. Models and infrastructure can change without leaking vendor details into business behavior.
 
-A workflow can request roles such as general, router, summarization, or classification, while deployment configuration decides which concrete provider-backed model fulfills each role.
+## How It Works
 
-This separates workflow intent from model deployment. The workflow describes what kind of model capability it needs, not which model must provide it. Models can therefore be upgraded, replaced, or routed to different providers without changing the workflow itself.
-
-This keeps workflow logic portable, makes model changes safer, and prevents provider-specific naming and deployment details from leaking into business behavior.
-
-## What It Can Do
-
-With the appropriate workflows, drivers, and tools, Faimulus can:
-
-- run multi-step YAML workflows with branching, parallel work, mapping, validation, HTTP requests, and TypeScript steps;
-- call AI models by semantic role and build bounded agents that can select approved tools;
-- connect to external capabilities through MCP toolsets or custom drivers, with manifest permissions and user-consent policies;
-- persist workflow, session, and application state through configurable memory backends;
-- pause durable runs for user input and resume them without losing their execution state;
-- start work synchronously or asynchronously through webhooks, schedules, messaging channels, or other workflows;
-- stream run events over WebSockets, deliver completion callbacks, and delegate work to remote runners; and
-- compose small workflows into larger applications while keeping each workflow's inputs, outputs, and capabilities explicit.
-
-Faimulus supplies the orchestration runtime and extension contracts; the workflows, drivers, and tools you give it determine the application it becomes. For example, it can power assistants, document-processing pipelines, scheduled automations, tool-using agents, and interactive business processes.
-
-## Quick start
-
-Explore Faimulus with the [Faimulus sample app](https://github.com/faimulus/faimulus-sample-app).
-
-## Documentation
-
-The complete documentation is published at
-<https://faimulus.github.io/faimulus/> and maintained as a VitePress site in
-`projects/docs`.
-
-```sh
-npm install
-npm run dev:docs
+```mermaid
+flowchart LR
+    A[Webhook, schedule, channel, or workflow] --> B[Workflow runtime]
+    B --> C{Explicit graph}
+    C --> D[AI reasoning]
+    C --> E[Code and validation]
+    C --> F[Approved tools]
+    C --> G[Human input]
+    D --> H[Durable state and events]
+    E --> H
+    F --> H
+    G --> H
+    H --> I[Result or callback]
+    J[Provider, memory, tool, and channel drivers] --> B
 ```
 
-Open the URL printed by VitePress.
+The runtime loads workflow packages from a workspace, validates their manifests, and executes each graph from its declared start node. Drivers connect replaceable AI providers, memory backends, toolsets, and messaging channels through stable contracts. Execution state is persisted so runs can pause for interaction and resume without losing progress.
+
+## Key Capabilities
+
+- **Explicit workflow graphs:** YAML workflows with branching, parallel work, mapping, validation, HTTP requests, TypeScript steps, and composition.
+- **Controlled AI agents:** invoke models by semantic role and limit tool selection to capabilities declared by the workflow.
+- **Durable execution:** persist workflow, session, and application state; pause for user input and resume later.
+- **Multiple entry points:** start work through webhooks, schedules, messaging channels, or other workflows, synchronously or asynchronously.
+- **Extensible drivers:** add or replace model providers, memory backends, tools, and channels without changing the workflow engine.
+- **Observable operation:** stream run events over WebSockets, deliver completion callbacks, and delegate work to remote runners.
+- **Permission boundaries:** combine host policy, manifest capabilities, consent rules, and launch grants to constrain tool calls.
+
+## Quick Example
+
+A workflow is ordinary YAML with typed nodes and explicit connections:
+
+```yaml
+summary: Classify a support request
+start: classify-request
+
+nodes:
+  - id: classify-request
+    type: llm-prompt
+    model:
+      role: classification
+    input:
+      request: { expr: flow.input.request }
+    prompt:
+      template: Classify the request as billing, technical, or general.
+
+  - id: return-result
+    type: script
+    input:
+      classification: { expr: 'nodes["classify-request"].output' }
+    script:
+      source:
+        content: |
+          export async function main(classification) {
+            return { classification };
+          }
+
+connections:
+  - from: classify-request
+    to: return-result
+```
+
+See the [workflow example](https://faimulus.github.io/faimulus/guide/workflow-example) for a complete graph with model turns, tools, deterministic code, approval, and user interaction.
+
+## Packages and images
+
+| Package                                                                      | Purpose                                                                                               |
+| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `@faimulus/core`                                                             | Application runtime for workflow loading, durable execution, schedules, channels, and remote runners. |
+| [`@faimulus/driver-sdk`](https://www.npmjs.com/package/@faimulus/driver-sdk) | Contracts for AI provider, memory, toolset, and channel drivers.                                      |
+| [`faimulus/server`](https://hub.docker.com/r/faimulus/server)                | Published Fastify HTTP/WebSocket server and control-plane API image.                                  |
+| [`@faimulus/docs`](https://faimulus.github.io/faimulus/)                     | Searchable documentation website and static image.                                                    |
+
+Build outputs are written below `dist/projects/` or the ignored VitePress output directory. See [RELEASE.md](RELEASE.md) for tag-driven npm and container releases.
 
 ## Development
+
+Install dependencies and validate the workspace:
 
 ```sh
 npm install
@@ -73,27 +123,24 @@ npm run dev:server
 
 The server defaults to `127.0.0.1:3000`. Copy `.env.example` to `.env` before enabling integrations or using Docker Compose.
 
-## Startup Troubleshooting
+Run the documentation site locally:
 
-Workflow packages are discovered from `WORKSPACE_ROOT/workflows` during server startup.
+```sh
+npm run dev:docs
+```
 
-- Workspace discovery is strict by default, so invalid workflow packages or drivers stop startup.
-  Set `WORKSPACE_DISCOVERY_MODE=degraded` to start with healthy workflows and drivers while
-  exposing skipped items through `/ready`.
-
-## Workspaces
-
-- `@faimulus/core` — publishable application runtime for loading, durable execution, schedules, channels, and remote runners.
-- `@faimulus/driver-sdk` — unified provider, memory, tool, and channel driver contracts.
-- `@faimulus/server` — Fastify HTTP/WebSocket adapter and control-plane API.
-- `@faimulus/docs` — searchable documentation website and static image.
-
-Build outputs are written below `dist/projects/` or the ignored VitePress output directory. See [RELEASE.md](RELEASE.md) for tag-driven npm and container releases.
+Workflow packages are discovered from `WORKSPACE_ROOT/workflows` during server startup. Discovery is strict by default, so invalid packages or drivers stop startup. Set `WORKSPACE_DISCOVERY_MODE=degraded` to start with healthy packages while exposing skipped items through `/ready`.
 
 ## Security
 
-Workflow scripts, expressions, MCP servers, mounted drivers, HTTP targets, and model providers are trusted inputs. Tool calls are constrained by host policy, workflow manifest capabilities, and host-issued launch grants; unclassified tools require consent. MCP annotations are hints rather than authorization. The management APIs do not provide end-user authentication. Use Faimulus only inside an appropriately protected deployment, and accept `TRUSTED_IDENTITY_HEADER` only from a proxy that strips client-supplied values; it is not a multi-tenant sandbox.
+Workflow scripts, expressions, MCP servers, mounted drivers, HTTP targets, and model providers are trusted inputs. Tool calls are constrained by host policy, workflow manifest capabilities, and host-issued launch grants; unclassified tools require consent. MCP annotations are hints rather than authorization.
 
-## License
+The management APIs do not provide end-user authentication. Use Faimulus only inside an appropriately protected deployment, and accept `TRUSTED_IDENTITY_HEADER` only from a proxy that strips client-supplied values. Faimulus is not a multi-tenant sandbox.
 
-[Apache-2.0](LICENSE)
+## Contributing and Support
+
+- [Create an issue](../../issues/new) to report a problem or share an idea.
+- [Open a pull request](../../pulls) to suggest an improvement.
+- [Donate with PayPal](https://paypal.me/faimulus) or [support on Ko-fi](https://ko-fi.com/dzaamek) to fund maintenance and new features.
+
+Faimulus is licensed under [Apache-2.0](LICENSE).

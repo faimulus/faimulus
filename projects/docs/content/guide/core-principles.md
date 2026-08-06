@@ -50,8 +50,6 @@ Workflows should request model behavior by semantic (logical) role, not by provi
 
 Use role names such as `general`, `router`, `summarization`, `classification`, or `extraction` to describe intent. Map those roles to concrete provider instances and model IDs in workspace configuration.
 
-This is a core architectural boundary. Workflows express what kind of reasoning they need. Deployment configuration decides which provider and model fulfill that role in each environment.
-
 This pattern keeps workflow YAML portable and reviewable, supports safe model swaps and staged upgrades, and avoids scattering vendor naming details throughout business logic.
 
 ## Models can decide, workflows stay in control

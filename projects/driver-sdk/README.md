@@ -49,9 +49,12 @@ Workspace driver manifests target SDK API version 1. Keep the SDK version used t
 
 Agent-capable provider drivers receive provider-neutral `AgentMessage` values. A tool result includes `toolCallId`, the workflow-visible tool `name`, and serialized `content`; adapters must preserve the call ID and translate the name to the provider's wire format.
 
-## Documentation
+## Faimulus ecosystem
 
-See the [Faimulus documentation](https://faimulus.github.io/faimulus/) for workspace layout, manifests, configuration, and runtime behavior.
+- [GitHub repository](https://github.com/faimulus/faimulus) - source code, issues, and releases
+- [Documentation](https://faimulus.github.io/faimulus/) - workspace layout, configuration, and runtime behavior
+- [Sample app](https://github.com/faimulus/faimulus-sample-app) - a complete application and ready-to-run workspace
+- [Docker image](https://hub.docker.com/r/faimulus/server) - the published Faimulus server runtime
 
 ## License
 

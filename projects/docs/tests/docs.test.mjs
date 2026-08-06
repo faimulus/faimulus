@@ -22,6 +22,44 @@ test("required documentation sections exist", async () => {
   }
 });
 
+test("homepage includes the workflow graph", async () => {
+  const homepage = await text("index.md");
+  assert.match(homepage, /\/schedule-meeting-workflow\.svg/);
+  assert.ok(
+    (
+      await stat(
+        path.join(contentRoot, "public", "schedule-meeting-workflow.svg"),
+      )
+    ).isFile(),
+  );
+});
+
+test("documentation links the public Faimulus ecosystem", async () => {
+  const config = await text(".vitepress/config.ts");
+  const homepage = await text("index.md");
+  for (const url of [
+    "https://github.com/faimulus/faimulus",
+    "https://github.com/faimulus/faimulus-sample-app",
+    "https://www.npmjs.com/package/@faimulus/driver-sdk",
+    "https://hub.docker.com/r/faimulus/server",
+  ]) {
+    assert.ok(config.includes(url));
+    assert.ok(homepage.includes(url));
+  }
+});
+
+test("workflow example includes the vertical schedule-meeting graph", async () => {
+  const example = await text("guide/workflow-example.md");
+  assert.match(example, /\.\.\/schedule-meeting-workflow-vertical\.svg/);
+  assert.ok(
+    (
+      await stat(
+        path.join(contentRoot, "schedule-meeting-workflow-vertical.svg"),
+      )
+    ).isFile(),
+  );
+});
+
 test("TypeDoc generates public package references", async () => {
   for (const packageName of ["driver-sdk", "core"])
     assert.ok(
