@@ -5,6 +5,8 @@ import { isAgentCapableModel, type AgentMessage } from "../../ai/contracts";
 import type {
   NodeExecutionEnvelope,
   WorkflowNodeBase,
+  WorkflowContext,
+  WorkflowDocument,
 } from "../../workflow/contracts";
 import type { NodeTypeDefinition } from "../registry";
 import { commonNodeSchema, failure } from "../common";
@@ -60,23 +62,7 @@ export const agentRequestNodeDefinition: NodeTypeDefinition<AgentRequestNodeDef>
           "AGENT_MODEL_UNSUPPORTED",
           `Model role '${role}' does not support agent turns`,
         );
-      const messages: AgentMessage[] = [];
-      if (node.prompt)
-        messages.push({ role: "system", content: node.prompt.template });
-      messages.push({
-        role: "user",
-        content: JSON.stringify({
-          input,
-          store: context.store,
-          history: context.history.map((item) => ({
-            nodeId: item.nodeId,
-            output:
-              item.envelope.status === "success"
-                ? item.envelope.output
-                : undefined,
-          })),
-        }),
-      });
+      const messages = agentMessages(node, input, context, runtime!.workflow);
       const turn = await model.executeAgentTurn({
         nodeId: node.id,
         modelRole: role,
@@ -120,3 +106,108 @@ export const agentRequestNodeDefinition: NodeTypeDefinition<AgentRequestNodeDef>
       return envelope;
     },
   };
+
+function agentMessages(
+  node: AgentRequestNodeDef,
+  input: Record<string, unknown>,
+  context: WorkflowContext,
+  workflow: WorkflowDocument,
+): AgentMessage[] {
+  const messages: AgentMessage[] = [];
+  if (node.prompt)
+    messages.push({ role: "system", content: node.prompt.template });
+
+  const structuredIndexes = new Set<number>();
+  const toolMessages: AgentMessage[] = [];
+  const toolNodeIds = new Set(
+    workflow.connections
+      .filter(
+        (connection) =>
+          connection.from === node.id && connection.route === "tool",
+      )
+      .map((connection) => connection.to),
+  );
+  for (let index = 0; index < context.history.length - 1; index += 1) {
+    const callEntry = context.history[index];
+    if (
+      callEntry.nodeId !== node.id ||
+      callEntry.envelope.status !== "success" ||
+      callEntry.envelope.route !== "tool"
+    )
+      continue;
+    const call = callEntry.envelope.output;
+    if (!isAgentToolCallOutput(call)) continue;
+    const resultIndex = context.history.findIndex(
+      (candidate, candidateIndex) =>
+        candidateIndex > index &&
+        toolNodeIds.has(candidate.nodeId) &&
+        candidate.envelope.status === "success" &&
+        !context.history
+          .slice(index + 1, candidateIndex)
+          .some((entry) => entry.nodeId === node.id),
+    );
+    if (resultIndex < 0) continue;
+    const resultEntry = context.history[resultIndex];
+    structuredIndexes.add(index);
+    structuredIndexes.add(resultIndex);
+    toolMessages.push(
+      {
+        role: "assistant",
+        toolCall: {
+          id: call.callId,
+          name: call.tool,
+          arguments: call.arguments,
+        },
+      },
+      {
+        role: "tool",
+        toolCallId: call.callId,
+        name: call.tool,
+        content: serializeToolResult(resultEntry.envelope.output),
+      },
+    );
+  }
+
+  messages.push({
+    role: "user",
+    content: JSON.stringify({
+      input,
+      store: context.store,
+      history: context.history.flatMap((item, index) =>
+        structuredIndexes.has(index)
+          ? []
+          : [
+              {
+                nodeId: item.nodeId,
+                output:
+                  item.envelope.status === "success"
+                    ? item.envelope.output
+                    : undefined,
+              },
+            ],
+      ),
+    }),
+  });
+  messages.push(...toolMessages);
+  return messages;
+}
+
+function isAgentToolCallOutput(value: unknown): value is {
+  tool: string;
+  arguments: Record<string, unknown>;
+  callId: string;
+} {
+  if (typeof value !== "object" || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate["tool"] === "string" &&
+    typeof candidate["callId"] === "string" &&
+    typeof candidate["arguments"] === "object" &&
+    candidate["arguments"] !== null &&
+    !Array.isArray(candidate["arguments"])
+  );
+}
+
+function serializeToolResult(value: unknown): string {
+  return JSON.stringify(value) ?? String(value);
+}

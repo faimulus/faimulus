@@ -58,7 +58,7 @@ export interface AiModel {
 export type AgentMessage =
   | { role: "system" | "user" | "assistant"; content: string }
   | { role: "assistant"; toolCall: AgentToolCall }
-  | { role: "tool"; toolCallId: string; content: string };
+  | { role: "tool"; toolCallId: string; name: string; content: string };
 
 export interface AgentTool {
   name: string;

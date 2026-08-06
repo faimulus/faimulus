@@ -174,6 +174,31 @@ describe("workflow context", () => {
       name: "lookup",
       arguments: { id: 7 },
     });
+    expect(executeAgentTurn).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        messages: [
+          {
+            role: "user",
+            content: JSON.stringify({ input: {}, store: {}, history: [] }),
+          },
+          {
+            role: "assistant",
+            toolCall: {
+              id: "1",
+              name: "data/lookup",
+              arguments: { id: 7 },
+            },
+          },
+          {
+            role: "tool",
+            toolCallId: "1",
+            name: "data/lookup",
+            content: JSON.stringify({ name: "seven" }),
+          },
+        ],
+      }),
+    );
   });
 
   it("suspends and resumes generic interaction input with a single-use checkpoint", async () => {

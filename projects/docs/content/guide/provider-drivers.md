@@ -68,6 +68,8 @@ const definition: AiProviderDefinition<ProviderConfig> = {
 export default definition;
 ```
 
+Agent-capable providers implement `executeAgentTurn`. Faimulus supplies structured assistant tool calls and tool results; each tool result contains its `toolCallId`, workflow-visible `name`, and serialized `content`. Translate these neutral messages to the provider protocol instead of reconstructing tool identity from earlier messages.
+
 ## Workspace configuration
 
 Register a provider instance and map model roles.

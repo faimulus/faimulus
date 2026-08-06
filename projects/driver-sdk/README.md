@@ -47,6 +47,8 @@ export const provider: AiProviderDefinition = {
 
 Workspace driver manifests target SDK API version 1. Keep the SDK version used to compile a driver compatible with the Faimulus runtime that loads it.
 
+Agent-capable provider drivers receive provider-neutral `AgentMessage` values. A tool result includes `toolCallId`, the workflow-visible tool `name`, and serialized `content`; adapters must preserve the call ID and translate the name to the provider's wire format.
+
 ## Documentation
 
 See the [Faimulus documentation](https://faimulus.github.io/faimulus/) for workspace layout, manifests, configuration, and runtime behavior.
