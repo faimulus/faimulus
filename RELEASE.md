@@ -99,7 +99,8 @@ The application workflow publishes these Docker Hub tags from `vX.Y.Z`:
 Before the first release:
 
 1. Create or confirm the public Docker Hub repository `faimulus/server`.
-2. Create a scoped Docker Hub access token with permission to push that image.
+2. Create a Docker Hub personal access token with read, write, and delete scope.
+   The description API requires this scope in addition to image push access.
 3. Add the Docker Hub account name as `DOCKERHUB_USERNAME` and the access token
    as `DOCKERHUB_TOKEN` in GitHub Actions repository secrets.
 
