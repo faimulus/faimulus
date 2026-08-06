@@ -1,7 +1,7 @@
 {
   "name": "@faimulus/driver-sdk",
   "version": "0.0.0",
-  "description": "Implementation-free contracts for Faimulus drivers",
+  "description": "TypeScript contracts for Faimulus AI provider, memory, toolset, and channel drivers",
   "license": "ISC",
   "repository": {
     "type": "git",

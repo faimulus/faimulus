@@ -5,7 +5,8 @@ const project = process.argv[2];
 if (!project) throw new Error("Project name is required");
 
 const root = path.resolve(import.meta.dirname, "..");
-const sourcePath = path.join(root, "projects", project, "package.json");
+const projectDir = path.join(root, "projects", project);
+const sourcePath = path.join(projectDir, "package.json");
 const buildDir = path.join(root, "projects", project, "dist");
 const outputDir = path.join(root, "dist", "projects", project);
 const source = JSON.parse(await fs.readFile(sourcePath, "utf8"));
@@ -42,3 +43,7 @@ await fs.writeFile(
   path.join(outputDir, "package.json"),
   `${JSON.stringify(manifest, null, 2)}\n`,
 );
+const readmePath = path.join(projectDir, "README.md");
+if (await fs.stat(readmePath).catch(() => undefined)) {
+  await fs.copyFile(readmePath, path.join(outputDir, "README.md"));
+}
