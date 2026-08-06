@@ -1,7 +1,13 @@
 {
   "yaml.disableSchemaDetection": [
     "file:///c%3A/Users/dzaam/devel/faimulus-github/workspace/workflows/directory-compare/flow.yaml",
-    "file:///c%3A/Users/dzaam/devel/faimulus-github/workspace/workflows/directory-snapshot/flow.yaml"
+    "file:///c%3A/Users/dzaam/devel/faimulus-github/workspace/workflows/directory-snapshot/flow.yaml",
+    "**/.github/workflows/*.yml",
+    "**/.github/workflows/*.yaml",
+    "**/.gitea/workflows/*.yml",
+    "**/.gitea/workflows/*.yaml",
+    "**/.forgejo/workflows/*.yml",
+    "**/.forgejo/workflows/*.yaml"
   ],
   "yaml.schemas": {
     "https://raw.githubusercontent.com/estuary/flow/master/flow.schema.json": "file:///c%3A/Users/dzaam/devel/faimulus/examples/linear-flow/flow.yaml",

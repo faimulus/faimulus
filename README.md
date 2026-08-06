@@ -93,3 +93,7 @@ Build outputs are written below `dist/projects/` or the ignored VitePress output
 ## Security
 
 Workflow scripts, expressions, MCP servers, mounted drivers, HTTP targets, and model providers are trusted inputs. Tool calls are constrained by host policy, workflow manifest capabilities, and host-issued launch grants; unclassified tools require consent. MCP annotations are hints rather than authorization. The management APIs do not provide end-user authentication. Use Faimulus only inside an appropriately protected deployment, and accept `TRUSTED_IDENTITY_HEADER` only from a proxy that strips client-supplied values; it is not a multi-tenant sandbox.
+
+## License
+
+[Apache-2.0](LICENSE)

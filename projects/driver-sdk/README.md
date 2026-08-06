@@ -53,4 +53,4 @@ See the [Faimulus documentation](https://faimulus.github.io/faimulus/) for works
 
 ## License
 
-ISC
+[Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)

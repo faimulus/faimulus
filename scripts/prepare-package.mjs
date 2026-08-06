@@ -47,3 +47,4 @@ const readmePath = path.join(projectDir, "README.md");
 if (await fs.stat(readmePath).catch(() => undefined)) {
   await fs.copyFile(readmePath, path.join(outputDir, "README.md"));
 }
+await fs.copyFile(path.join(root, "LICENSE"), path.join(outputDir, "LICENSE"));
