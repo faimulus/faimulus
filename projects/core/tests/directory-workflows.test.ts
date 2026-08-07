@@ -26,7 +26,10 @@ class FileStore implements FileMemory {
   }
 }
 
-const workflowsRoot = path.resolve(__dirname, "../../../workspace/workflows");
+const workflowsRoot = path.resolve(
+  __dirname,
+  "../../../tests/fixtures/directory-workflows",
+);
 const snapshotPath = path.join(
   workflowsRoot,
   "directory-snapshot",

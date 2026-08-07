@@ -21,7 +21,12 @@ afterEach(async () => {
 describe("GET /api/webhooks/:id/workflow", () => {
   it("exposes inferred JSON input fields for webhook forms", async () => {
     app = await buildApp({
-      workflowRoot: path.resolve("../..", "workspace", "workflows"),
+      workflowRoot: path.resolve(
+        "../..",
+        "tests",
+        "fixtures",
+        "directory-workflows",
+      ),
     });
     const response = await app.inject({
       method: "GET",
@@ -59,7 +64,12 @@ describe("GET /api/webhooks/:id/workflow", () => {
 
   it("returns a sanitized 404 for an unknown webhook", async () => {
     app = await buildApp({
-      workflowRoot: path.resolve("../..", "workspace", "workflows"),
+      workflowRoot: path.resolve(
+        "../..",
+        "tests",
+        "fixtures",
+        "directory-workflows",
+      ),
     });
     const response = await app.inject({
       method: "GET",

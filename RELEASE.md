@@ -62,6 +62,8 @@ npm run release:driver-sdk -- 0.2.0
 The SDK workflow builds the selected package, stamps the prepared manifest from
 the `driver-sdk-vX.Y.Z` tag, and publishes to <https://www.npmjs.com/> with
 public access and GitHub Actions provenance.
+The source `projects/driver-sdk/package.json` intentionally remains at version
+`0.0.0`; the release workflow stamps only the prepared package manifest.
 
 Before the first release:
 

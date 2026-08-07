@@ -7,7 +7,7 @@ dist/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
-workspace/memory/
+workspace/*
 projects/docs/content/reference/typescript/
 projects/docs/content/.vitepress/cache/
 projects/docs/content/.vitepress/dist/

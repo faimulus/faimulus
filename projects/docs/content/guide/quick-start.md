@@ -36,8 +36,6 @@ Review `.env` before starting the stack:
 - Keep `FAIMULUS_API_KEY` equal to the Faimulus server's `APPLICATION_API_KEY`.
 - Replace the example secrets before running the stack outside local development.
 
-You can run the deterministic **Mock mail** and **Mock calendar** workflows without an AI provider. Model-backed workflows, including **Mock weather**, require a provider account and API key.
-
 ### Choose an AI provider
 
 Use an account or endpoint you already have. The sample supports:

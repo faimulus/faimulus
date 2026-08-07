@@ -1,7 +1,6 @@
 {
   "yaml.disableSchemaDetection": [
-    "file:///c%3A/Users/dzaam/devel/faimulus-github/workspace/workflows/directory-compare/flow.yaml",
-    "file:///c%3A/Users/dzaam/devel/faimulus-github/workspace/workflows/directory-snapshot/flow.yaml",
+    "**/tests/fixtures/directory-workflows/**/flow.yaml",
     "**/.github/workflows/*.yml",
     "**/.github/workflows/*.yaml",
     "**/.gitea/workflows/*.yml",
