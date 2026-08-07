@@ -4,7 +4,7 @@ ARG NODE_VERSION=24.7.0-alpine
 FROM node:${NODE_VERSION} AS builder
 WORKDIR /app
 
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json LICENSE ./
 COPY tsconfig.base.json tsconfig.json ./
 COPY scripts ./scripts
 COPY projects/driver-sdk/package.json ./projects/driver-sdk/package.json
