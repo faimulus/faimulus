@@ -97,6 +97,39 @@ test("keeps core out of npm publication", async () => {
   assert.doesNotMatch(applicationWorkflow, /npm publish/);
 });
 
+test("creates GitHub releases after registry publication", async () => {
+  const npmWorkflow = await readFile(
+    path.join(repositoryRoot, ".github/workflows/release-npm.yml"),
+    "utf8",
+  );
+  const applicationWorkflow = await readFile(
+    path.join(repositoryRoot, ".github/workflows/release-application.yml"),
+    "utf8",
+  );
+
+  assert.match(
+    npmWorkflow,
+    /create-github-release:[\s\S]*?needs: publish[\s\S]*?permissions:\r?\n\s+contents: write/,
+  );
+  assert.match(npmWorkflow, /git tag --list 'driver-sdk-v\*'/);
+  assert.match(npmWorkflow, /--generate-notes/);
+  assert.match(npmWorkflow, /gh release create/);
+  assert.match(npmWorkflow, /--latest=false/);
+
+  assert.match(
+    applicationWorkflow,
+    /create-github-release:[\s\S]*?needs: publish-server[\s\S]*?permissions:\r?\n\s+contents: write/,
+  );
+  assert.match(applicationWorkflow, /git tag --list 'v\*'/);
+  assert.match(applicationWorkflow, /--generate-notes/);
+  assert.match(applicationWorkflow, /gh release create/);
+  assert.match(applicationWorkflow, /--latest(?:\s|$)/);
+  assert.match(
+    applicationWorkflow,
+    /update-dockerhub-description:[\s\S]*?needs: publish-server/,
+  );
+});
+
 async function createFixture() {
   const root = await mkdtemp(path.join(os.tmpdir(), "faimulus-release-"));
   const manifests = {

@@ -10,9 +10,11 @@ together. The driver SDK remains independently versioned and published.
   for every release. It executes `npm run check`, `npm test`, and
   `npm run build`.
 - `release-application.yml` publishes `faimulus/server` to Docker Hub and
-  deploys <https://faimulus.github.io/faimulus/> for `vX.Y.Z` tags.
+  deploys <https://faimulus.github.io/faimulus/> for `vX.Y.Z` tags. A successful
+  image publication also creates the matching GitHub Release.
 - `release-npm.yml` publishes `@faimulus/driver-sdk` for
-  `driver-sdk-vX.Y.Z` tags.
+  `driver-sdk-vX.Y.Z` tags and creates the matching GitHub Release after npm
+  accepts the package.
 
 The application workflow checks that the tag matches the version committed in
 the root, core, server, docs, and lock manifests. It runs the reusable
@@ -65,6 +67,12 @@ public access and GitHub Actions provenance.
 The source `projects/driver-sdk/package.json` intentionally remains at version
 `0.0.0`; the release workflow stamps only the prepared package manifest.
 
+After publication, the workflow creates a non-draft GitHub Release titled with
+the `driver-sdk-vX.Y.Z` tag. GitHub generates its notes from the preceding
+driver SDK tag, so application changes are not included. Driver SDK releases do
+not replace the application release shown as the repository's **Latest**
+release.
+
 Before the first release:
 
 1. Confirm that the npm account or organization owns the `@faimulus` scope and
@@ -97,6 +105,18 @@ The application workflow publishes these Docker Hub tags from `vX.Y.Z`:
 - `faimulus/server:<major>`
 - `faimulus/server:<major>.<minor>`
 - `faimulus/server:<major>.<minor>.<patch>`
+
+After the image push succeeds, the workflow creates a non-draft GitHub Release
+titled with the `vX.Y.Z` tag and marks it as **Latest**. GitHub generates its
+notes from the preceding application `vX.Y.Z` tag; driver SDK and legacy docs
+tags are excluded from that history. The Docker Hub description update and the
+documentation deployment run independently and do not gate GitHub Release
+creation. An image can therefore be published with its GitHub Release even if
+one of those maintenance tasks later fails.
+
+GitHub Release jobs use the repository-provided `GITHUB_TOKEN` and grant
+`contents: write` only at the job level. No additional release secret is
+required.
 
 Before the first release:
 

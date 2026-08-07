@@ -60,3 +60,47 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish --access public --provenance
+
+  create-github-release:
+    name: Create GitHub release
+    needs: publish
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Create GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          previous_tag="$(
+            git tag --list 'driver-sdk-v*' |
+              grep -E '^driver-sdk-v[0-9]+\.[0-9]+\.[0-9]+$' |
+              sort -V |
+              awk -v current="${GITHUB_REF_NAME}" '
+                $0 == current { print previous; exit }
+                { previous = $0 }
+              '
+          )"
+
+          args=(
+            "${GITHUB_REF_NAME}"
+            --repo "${GITHUB_REPOSITORY}"
+            --verify-tag
+            --title "${GITHUB_REF_NAME}"
+            --generate-notes
+            --latest=false
+          )
+          if [[ -n "${previous_tag}" ]]; then
+            args+=(--notes-start-tag "${previous_tag}")
+          fi
+
+          gh release create "${args[@]}"
