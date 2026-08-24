@@ -60,6 +60,7 @@ For complete implementations, see the [sample app](https://github.com/faimulus/f
 ## Faimulus ecosystem
 
 - [GitHub repository](https://github.com/faimulus/faimulus) - source code, issues, and releases
+- [Driver SDK changelog](https://github.com/faimulus/faimulus/blob/master/projects/driver-sdk/CHANGELOG.md) - curated changes by SDK release
 - [Documentation](https://faimulus.github.io/faimulus/) - workspace layout, configuration, and runtime behavior
 - [Sample app](https://github.com/faimulus/faimulus-sample-app) - a complete application and ready-to-run workspace
 - [Docker image](https://hub.docker.com/r/faimulus/server) - the published Faimulus server runtime

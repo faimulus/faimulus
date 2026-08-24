@@ -125,28 +125,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-
-          previous_tag="$(
-            git tag --list 'v*' |
-              grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' |
-              sort -V |
-              awk -v current="${GITHUB_REF_NAME}" '
-                $0 == current { print previous; exit }
-                { previous = $0 }
-              '
-          )"
+          version="${GITHUB_REF_NAME#v}"
+          notes_file="${RUNNER_TEMP}/release-notes.md"
+          node scripts/changelog.mjs extract application "${version}" > "${notes_file}"
 
           args=(
             "${GITHUB_REF_NAME}"
             --repo "${GITHUB_REPOSITORY}"
             --verify-tag
             --title "${GITHUB_REF_NAME}"
-            --generate-notes
+            --notes-file "${notes_file}"
             --latest
           )
-          if [[ -n "${previous_tag}" ]]; then
-            args+=(--notes-start-tag "${previous_tag}")
-          fi
 
           gh release create "${args[@]}"
 

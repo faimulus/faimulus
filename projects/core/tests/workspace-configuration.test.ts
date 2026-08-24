@@ -14,6 +14,14 @@ afterEach(async () => {
   );
 });
 
+const source = (sourcePath: string) => ({
+  id: "application",
+  path: sourcePath,
+  priority: 0,
+  readonly: false,
+  writeTarget: true,
+});
+
 describe("workspace configuration", () => {
   it("updates named records atomically", async () => {
     const root = await fs.mkdtemp(
@@ -25,7 +33,7 @@ describe("workspace configuration", () => {
       path.join(root, "config", "models.yaml"),
       "version: 1\nmodels: {}\n",
     );
-    const store = new WorkspaceConfigurationStore(root);
+    const store = new WorkspaceConfigurationStore([source(root)]);
 
     await store.set("model", "general", {
       provider: "primary",

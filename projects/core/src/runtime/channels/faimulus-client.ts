@@ -1,4 +1,3 @@
-import path from "node:path";
 import {
   type AsyncRunRecord,
   type InteractionRequestRecord,
@@ -20,6 +19,7 @@ import type {
   JsonValue,
 } from "@faimulus/driver-sdk";
 import { launchAuthorization } from "../authorization/launch";
+import { workflowReferenceKey } from "../../workflow/path";
 
 /** Data contract describing Faimulus client. */
 export interface FaimulusClient {
@@ -40,7 +40,6 @@ export class LocalFaimulusClient implements FaimulusClient {
   constructor(
     private readonly options: {
       channelId: string;
-      workflowRoot: string;
       workflows: readonly DiscoveredWorkflow[];
       asyncRuns: AsyncRunService;
       runStore: RunStore;
@@ -49,10 +48,11 @@ export class LocalFaimulusClient implements FaimulusClient {
 
   /** Returns workflows visible to the local Faimulus client. */
   async workflows(): Promise<readonly ChannelWorkflowDescriptor[]> {
-    return this.options.workflows.map(({ manifest }) => ({
+    return this.options.workflows.map(({ manifest, origin }) => ({
       id: manifest.id,
       name: manifest.name,
       description: manifest.description,
+      origin,
     }));
   }
 
@@ -66,10 +66,7 @@ export class LocalFaimulusClient implements FaimulusClient {
     );
     if (!workflow) throw new Error("Workflow was not found.");
     const run = await this.options.asyncRuns.enqueueValidated({
-      flowPath: path
-        .relative(this.options.workflowRoot, workflow.flowPath)
-        .split(path.sep)
-        .join("/"),
+      workflowReference: workflowReferenceKey(workflow),
       input: request.input,
       requestId: `channel:${channelInstanceId}:${request.messageId}`,
       sourceKey: `channel:${channelInstanceId}:${request.messageId}`,

@@ -20,6 +20,13 @@ The application workflow checks that the tag matches the version committed in
 the root, core, server, docs, and lock manifests. It runs the reusable
 verification workflow once before either deployment starts.
 
+Application changes are curated under `Unreleased` in `CHANGELOG.md`. Driver
+SDK changes are curated separately under `Unreleased` in
+`projects/driver-sdk/CHANGELOG.md`. `npm run check:changelog` validates both
+files. Release commands require at least one entry in the relevant
+`Unreleased` section, promote it to the requested version and current UTC date,
+and recreate an empty `Unreleased` section for subsequent work.
+
 ## Application releases
 
 The version in the root `package.json` is canonical. The same version must be
@@ -27,10 +34,11 @@ present in the core, server, and docs manifests, the lockfile workspace entries,
 and the server dependency on `@faimulus/core`. `npm run check:release-version`
 enforces this contract.
 
-The release helper requires a clean worktree. It updates all coordinated
-versions, runs checks, tests, and the full build, creates a `release: vX.Y.Z`
-commit and annotated `vX.Y.Z` tag, then atomically pushes the current branch and
-tag:
+The release helper requires a clean worktree. Add curated application notes to
+the root changelog before invoking it. The helper promotes those notes, updates
+all coordinated versions, runs checks, tests, and the full build, creates a
+`release: vX.Y.Z` commit and annotated `vX.Y.Z` tag, then atomically pushes the
+current branch and tag:
 
 ```console
 npm run release:patch
@@ -41,10 +49,10 @@ npm run release -- 1.2.3
 
 An explicit version must be greater than the committed version. If verification
 fails before the release commit, inspect the failure and either keep the
-generated version changes while fixing it or restore those five version files
-before retrying. If the atomic push fails, the commit and tag remain local;
-resolve the remote or permission problem and push that existing branch and tag
-instead of generating another release.
+generated version and changelog changes while fixing it or restore the five
+version files and `CHANGELOG.md` before retrying. If the atomic push fails, the
+commit and tag remain local; resolve the remote or permission problem and push
+that existing branch and tag instead of generating another release.
 
 ## npm packages
 
@@ -54,7 +62,8 @@ tested, used to generate API documentation, and embedded in the matching server
 image.
 
 The driver SDK remains independent. Its helper accepts `patch`, `minor`,
-`major`, or an explicit `X.Y.Z` version:
+`major`, or an explicit `X.Y.Z` version. Add curated SDK notes to
+`projects/driver-sdk/CHANGELOG.md` before invoking it:
 
 ```console
 npm run release:driver-sdk:patch
@@ -66,12 +75,15 @@ the `driver-sdk-vX.Y.Z` tag, and publishes to <https://www.npmjs.com/> with
 public access and GitHub Actions provenance.
 The source `projects/driver-sdk/package.json` intentionally remains at version
 `0.0.0`; the release workflow stamps only the prepared package manifest.
+The helper promotes the SDK changelog, runs full verification, creates a
+`release: driver-sdk vX.Y.Z` commit and annotated tag, then atomically pushes
+the current branch and tag. If verification fails, keep the promoted changelog
+while fixing the problem or restore it before retrying.
 
 After publication, the workflow creates a non-draft GitHub Release titled with
-the `driver-sdk-vX.Y.Z` tag. GitHub generates its notes from the preceding
-driver SDK tag, so application changes are not included. Driver SDK releases do
-not replace the application release shown as the repository's **Latest**
-release.
+the `driver-sdk-vX.Y.Z` tag using that version's curated SDK changelog section.
+Application changes are therefore not included. Driver SDK releases do not
+replace the application release shown as the repository's **Latest** release.
 
 Before the first release:
 
@@ -107,10 +119,9 @@ The application workflow publishes these Docker Hub tags from `vX.Y.Z`:
 - `faimulus/server:<major>.<minor>.<patch>`
 
 After the image push succeeds, the workflow creates a non-draft GitHub Release
-titled with the `vX.Y.Z` tag and marks it as **Latest**. GitHub generates its
-notes from the preceding application `vX.Y.Z` tag; driver SDK and legacy docs
-tags are excluded from that history. The Docker Hub description update and the
-documentation deployment run independently and do not gate GitHub Release
+titled with the `vX.Y.Z` tag, uses that version's curated root changelog section
+as its notes, and marks it as **Latest**. The Docker Hub description update and
+the documentation deployment run independently and do not gate GitHub Release
 creation. An image can therefore be published with its GitHub Release even if
 one of those maintenance tasks later fails.
 
@@ -192,12 +203,12 @@ their workspace.
 ## Repository rulesets
 
 Configure a branch ruleset for `master` that requires pull requests and the
-GitHub Actions verification status check. The application helper creates and
-pushes its release commit, so authorized maintainers or release automation need
-permission to push that commit. If direct pushes are prohibited, prepare and
-merge the synchronized version change through a pull request, run
-`npm run check:release-version`, and create the matching tag from the merge
-commit.
+GitHub Actions verification status check. Both release helpers create and push
+a release commit, so authorized maintainers or release automation need
+permission to push that commit. If direct pushes are prohibited, promote the
+relevant changelog and prepare the coordinated application version changes, if
+applicable, through a pull request. After merging, run the release metadata
+checks and create the matching tag from the merge commit.
 
 Configure tag rulesets for `v*` and `driver-sdk-v*` that restrict tag creation,
 update, and deletion to authorized release maintainers or explicit bypass

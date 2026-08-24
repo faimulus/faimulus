@@ -93,7 +93,6 @@ describe("runtime failure handling", () => {
     const log = runtimeLogger();
     const launches = new WorkflowLaunchService(
       [workflow],
-      "C:/workflows",
       execution,
       {} as AsyncRunService,
       log,
@@ -139,7 +138,6 @@ describe("runtime failure handling", () => {
           workflow: { start: "echo", nodes: [], connections: [] },
         } as unknown as DiscoveredWorkflow,
       ],
-      "C:/workflows",
       {
         run: vi.fn().mockRejectedValue(cause),
       } as unknown as WorkflowExecutionService,

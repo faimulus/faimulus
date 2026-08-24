@@ -1,0 +1,82 @@
+# Changelog
+
+All notable changes to the coordinated Faimulus application release are documented in this file. Application releases include core, server, and documentation changes.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Added prioritized, layered workspace sources with per-definition provenance and optional read-only deployments.
+
+### Changed
+
+- **Breaking:** Replaced the `WORKSPACE_ROOT` environment variable with the `WORKSPACE_SOURCES` JSON array. Existing deployments must define a source whose `path` is the former workspace root; add `writeTarget: true` when configuration mutations must remain enabled.
+- **Breaking:** Changed the default `RUN_DATA_DIR` from `<workspace root>/data` to `<current working directory>/data`. Deployments that need existing SQLite state or driver caches must set `RUN_DATA_DIR` explicitly to their previous data directory.
+- **Breaking:** Changed `POST /api/runs` and `POST /api/runs/async` to require a discovered `workflowId`; the previous filesystem-relative `flowPath` field is rejected.
+- **Breaking:** Replaced path-based exported core contracts with source-aware equivalents: application options and state now use `workspaceSources`; async run records use `workflowReference`; `RunStore.findActiveByFlowPath` became `findActiveByWorkflowReference`; workspace registry loaders and runtime service constructors now accept source-aware arguments; and `DiscoveredWorkflow`, loaded driver, and registry record types include required origin/reference metadata.
+- Persisted source-qualified workflow references so queued runs resume against the workflow source from which they were created.
+
+### Removed
+
+- **Breaking:** Removed the exported `workflowRelativePath` helper; use `workflowReferenceKey` and `parseWorkflowReferenceKey` for durable workflow identities.
+- **Breaking:** Existing nonterminal asynchronous runs created with the old unqualified `flowPath` storage format are not migrated automatically and cannot be resumed by the source-aware application resolver. Drain or cancel them before upgrading, or migrate their stored workflow references to the new source-qualified format.
+
+## [0.1.6] - 2026-08-07
+
+### Added
+
+- Added directory comparison and snapshot workflow examples.
+- Added the repository security policy and automated GitHub Release creation after application publication.
+
+## [0.1.5] - 2026-08-07
+
+### Fixed
+
+- Included the project license in the server container build context.
+
+## [0.1.4] - 2026-08-07
+
+### Added
+
+- Added ecosystem links and expanded provider and agent-message documentation.
+- Adopted the Apache License 2.0 across the project.
+
+### Changed
+
+- Updated Docker Hub description publishing and clarified its release credentials.
+
+## [0.1.3] - 2026-08-06
+
+### Added
+
+- Added automated Docker Hub description updates and a dedicated server image README.
+
+## [0.1.2] - 2026-08-06
+
+### Added
+
+- Added a README quick start and linked the sample application guide.
+
+## [0.1.1] - 2026-08-05
+
+### Fixed
+
+- Built the driver SDK before generating application documentation.
+
+## [0.1.0] - 2026-08-05
+
+### Added
+
+- Published the initial coordinated Faimulus core, server, and documentation release.
+- Added tag-driven application and driver SDK release tooling.
+
+[Unreleased]: https://github.com/faimulus/faimulus/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/faimulus/faimulus/compare/v0.1.5...v0.1.6
+[0.1.5]: https://github.com/faimulus/faimulus/compare/v0.1.4...v0.1.5
+[0.1.4]: https://github.com/faimulus/faimulus/compare/v0.1.3...v0.1.4
+[0.1.3]: https://github.com/faimulus/faimulus/compare/v0.1.2...v0.1.3
+[0.1.2]: https://github.com/faimulus/faimulus/compare/v0.1.1...v0.1.2
+[0.1.1]: https://github.com/faimulus/faimulus/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/faimulus/faimulus/releases/tag/v0.1.0

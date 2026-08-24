@@ -10,6 +10,14 @@ import {
   type RuntimeLogger,
 } from "../src";
 
+const source = (sourcePath: string) => ({
+  id: "application",
+  path: sourcePath,
+  priority: 0,
+  readonly: false,
+  writeTarget: true,
+});
+
 const temporaryDirectories: string[] = [];
 
 async function temporaryDirectory(): Promise<string> {
@@ -64,7 +72,7 @@ describe("application event persistence", () => {
       close,
     };
     const app = await createFaimulusApplication({
-      workspaceRoot: root,
+      workspaceSources: [source(root)],
       runDataDir: path.join(root, "data"),
       runDatabaseFile: ":memory:",
       configDatabaseFile: ":memory:",
@@ -80,7 +88,7 @@ describe("application event persistence", () => {
     const root = await applicationRoot();
     const runDataDir = path.join(root, "data");
     const app = await createFaimulusApplication({
-      workspaceRoot: root,
+      workspaceSources: [source(root)],
       runDataDir,
       configDatabaseFile: ":memory:",
     });

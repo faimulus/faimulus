@@ -1,10 +1,14 @@
-import path from "node:path";
 import Ajv from "ajv";
 import { MemoryCatalog } from "../../memory/catalog";
 import type { MemoryDriverRegistry } from "../../memory/driver";
 import type { Memory } from "@faimulus/driver-sdk";
 import type { MemoryRecord, MemoryRegistryStore } from "./contracts";
-import { loadYaml, type Environment } from "../../utils/yaml";
+import type { Environment } from "../../utils/yaml";
+import {
+  loadWorkspaceCollection,
+  workspaceDocument,
+  type WorkspaceSource,
+} from "../sources";
 
 interface MemoryConfiguration {
   type: string;
@@ -23,13 +27,19 @@ export class WorkspaceMemoryRegistryStore implements MemoryRegistryStore {
 
   /** Performs the load operation for the workspace memory registry store. */
   static async load(
-    workspaceRoot: string,
+    workspaceSources: readonly WorkspaceSource[],
     drivers: MemoryDriverRegistry,
     environment: Environment = {},
   ): Promise<WorkspaceMemoryRegistryStore> {
-    const filename = path.join(workspaceRoot, "config", "memories.yaml");
+    const filename = "memories.yaml";
+    const configurationEntries = await loadWorkspaceCollection(
+      workspaceSources,
+      filename,
+      "memories",
+      environment,
+    );
     const configurations = parseMemories(
-      await loadYaml(filename, environment),
+      workspaceDocument("memories", configurationEntries),
       filename,
     );
     const ajv = new Ajv({ allErrors: true, strict: false, useDefaults: true });
@@ -52,8 +62,9 @@ export class WorkspaceMemoryRegistryStore implements MemoryRegistryStore {
         );
       let memory: Memory;
       try {
+        const source = configurationEntries.get(name)!.source;
         memory = await definition!.createMemory(effectiveConfig, {
-          workspaceRoot,
+          workspaceRoot: source.path,
         });
         if (memory.kind !== definition!.kind)
           throw new Error(
@@ -70,8 +81,11 @@ export class WorkspaceMemoryRegistryStore implements MemoryRegistryStore {
         type: definition!.type,
         kind: definition!.kind,
         supportedScopes: [...definition!.supportedScopes],
-        description: configuration.description,
+        ...(configuration.description
+          ? { description: configuration.description }
+          : {}),
         config: publicConfig(effectiveConfig, definition!.configSchema),
+        origin: configurationEntries.get(name)!.origin,
       });
     }
     return new WorkspaceMemoryRegistryStore(

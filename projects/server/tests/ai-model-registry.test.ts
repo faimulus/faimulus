@@ -8,6 +8,14 @@ import { buildApp } from "../src/build-app";
 
 const directories: string[] = [];
 
+const source = (sourcePath: string) => ({
+  id: "application",
+  path: sourcePath,
+  priority: 0,
+  readonly: false,
+  writeTarget: true,
+});
+
 const testProvider: AiProviderDefinition<Record<string, unknown>> = {
   type: "test",
   displayName: "Test provider",
@@ -62,7 +70,9 @@ describe("AI model registry API", () => {
       "version: 1\nproviders: {}\n",
       "version: 1\nmodels: {}\n",
     );
-    const app = await buildApp({ runtime: { workspaceRoot: root } });
+    const app = await buildApp({
+      runtime: { workspaceSources: [source(root)] },
+    });
 
     expect((await app.inject({ url: "/api/ai/providers" })).json()).toEqual([]);
     expect((await app.inject({ url: "/api/ai/models" })).json()).toEqual([]);
@@ -92,7 +102,7 @@ models:
     );
     const app = await buildApp({
       runtime: {
-        workspaceRoot: root,
+        workspaceSources: [source(root)],
         aiProviderRegistry: new AiProviderRegistry([testProvider]),
       },
     });
@@ -103,6 +113,7 @@ models:
         provider: "primary",
         providerType: "test",
         config: { model: "test/general" },
+        origin: { sourceId: "application", readonly: false },
       },
     ]);
     expect(

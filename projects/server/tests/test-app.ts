@@ -10,6 +10,7 @@ import type { CreateFaimulusApplicationOptions } from "@faimulus/core/applicatio
 type TestBuildAppOptions = CreateFaimulusApplicationOptions &
   ServerHttpOptions & {
     workflowRoot?: string;
+    workspaceRoot?: string;
   };
 
 export async function buildApp(options: TestBuildAppOptions = {}) {
@@ -26,10 +27,12 @@ export async function buildApp(options: TestBuildAppOptions = {}) {
       await copyWorkflowRoot(options.workflowRoot, workflowsRoot);
     } catch (error) {
       if (!isMissing(error)) throw error;
+      await fs.mkdir(workflowsRoot, { recursive: true });
     }
   } else {
     await fs.mkdir(workflowsRoot, { recursive: true });
   }
+  await packageLooseWorkflows(workflowsRoot);
   await Promise.all([
     fs.writeFile(
       path.join(configRoot, "providers.yaml"),
@@ -54,7 +57,7 @@ export async function buildApp(options: TestBuildAppOptions = {}) {
       splitOptions({
         applicationApiKey: "application-test-key",
         ...serverOptions,
-        workspaceRoot,
+        workspaceSources: [source(workspaceRoot)],
       }),
     );
     app.addHook("onClose", async () => {
@@ -75,10 +78,14 @@ function splitOptions(options: TestBuildAppOptions) {
     channelSecret,
     trustedIdentityHeader,
     workflowRoot: _workflowRoot,
+    workspaceRoot,
     ...runtime
   } = options;
   return {
-    runtime,
+    runtime: {
+      ...runtime,
+      ...(workspaceRoot ? { workspaceSources: [source(workspaceRoot)] } : {}),
+    },
     http: {
       applicationApiKey,
       logLevel,
@@ -86,6 +93,16 @@ function splitOptions(options: TestBuildAppOptions) {
       channelSecret,
       trustedIdentityHeader,
     },
+  };
+}
+
+function source(sourcePath: string) {
+  return {
+    id: "application",
+    path: sourcePath,
+    priority: 0,
+    readonly: false,
+    writeTarget: true,
   };
 }
 
@@ -113,5 +130,23 @@ async function copyWorkflowRoot(source: string, destination: string) {
     } else {
       await fs.cp(sourcePath, destinationPath, { recursive: true });
     }
+  }
+}
+
+async function packageLooseWorkflows(workflowsRoot: string): Promise<void> {
+  const entries = await fs.readdir(workflowsRoot, { withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith(".yaml")) continue;
+    const id = entry.name.slice(0, -".yaml".length);
+    const directory = path.join(workflowsRoot, id);
+    await fs.mkdir(directory, { recursive: true });
+    await fs.copyFile(
+      path.join(workflowsRoot, entry.name),
+      path.join(directory, "flow.yaml"),
+    );
+    await fs.writeFile(
+      path.join(directory, "manifest.yaml"),
+      `schemaVersion: 1\nid: ${id}\nname: ${id}\ndescription: Test workflow\nflow: flow.yaml\n`,
+    );
   }
 }

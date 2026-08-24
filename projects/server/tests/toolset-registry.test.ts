@@ -143,6 +143,7 @@ toolsets:
           endpointUrl: "http://filesystem-mcp:8000/mcp",
         },
         enabled: true,
+        origin: { sourceId: "application", readonly: false },
       },
     ]);
     expect(
@@ -255,7 +256,7 @@ permissions:
     const runResponse = await app.inject({
       method: "POST",
       url: "/api/runs",
-      payload: { flowPath: "inspect-tools/flow.yaml" },
+      payload: { workflowId: "inspect-tools" },
     });
 
     expect(runResponse.statusCode).toBe(200);

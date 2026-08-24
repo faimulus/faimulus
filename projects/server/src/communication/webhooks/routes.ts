@@ -13,7 +13,7 @@ import {
   type RunStore,
   type LaunchAuthorization,
   type WorkflowLaunchService,
-  workflowRelativePath,
+  workflowReferenceKey,
 } from "@faimulus/core";
 import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import { errorBody } from "../../http/errors";
@@ -30,7 +30,6 @@ export interface WebhookRouteDependencies {
   launches: WorkflowLaunchService;
   workflows: readonly DiscoveredWorkflow[];
   runStore: RunStore;
-  workflowRoot: string;
   authorizationStore: AuthorizationStore;
 }
 
@@ -39,7 +38,7 @@ export function registerWebhookRoutes(
   app: FastifyInstance,
   dependencies: WebhookRouteDependencies,
 ): void {
-  const { launches, runStore, workflowRoot } = dependencies;
+  const { launches, runStore } = dependencies;
   const workflows = dependencies.workflows.filter(
     (workflow) => workflow.manifest.webhook !== undefined,
   );
@@ -73,8 +72,8 @@ export function registerWebhookRoutes(
         return reply
           .status(404)
           .send(errorBody("WORKFLOW_NOT_FOUND", "Workflow was not found."));
-      const runs = await runStore.findActiveByFlowPath(
-        workflowRelativePath(workflowRoot, workflow),
+      const runs = await runStore.findActiveByWorkflowReference(
+        workflowReferenceKey(workflow),
       );
       return runs.map((run: AsyncRunRecord) =>
         toPublicRun(run, undefined, {

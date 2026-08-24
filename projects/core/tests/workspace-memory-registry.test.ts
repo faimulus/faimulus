@@ -80,6 +80,14 @@ function drivers(): MemoryDriverRegistry {
   return new MemoryDriverRegistry([testFileMemoryDriver]);
 }
 
+const source = (sourcePath: string) => ({
+  id: "application",
+  path: sourcePath,
+  priority: 0,
+  readonly: false,
+  writeTarget: true,
+});
+
 describe("workspace memory registry", () => {
   it("loads file memories, writes atomically, and enforces readonly and scope", async () => {
     const root = await temporaryWorkspace(`version: 1
@@ -95,7 +103,10 @@ memories:
       path: memory/reference.txt
       readonly: true
 `);
-    const store = await WorkspaceMemoryRegistryStore.load(root, drivers());
+    const store = await WorkspaceMemoryRegistryStore.load(
+      [source(root)],
+      drivers(),
+    );
     expect(await store.list()).toEqual([
       {
         name: "document",
@@ -104,6 +115,7 @@ memories:
         supportedScopes: ["named"],
         description: "Writable document",
         config: { path: "memory/document.txt", readonly: false },
+        origin: { sourceId: "application", readonly: false },
       },
       {
         name: "reference",
@@ -111,6 +123,7 @@ memories:
         kind: "file",
         supportedScopes: ["named"],
         config: { path: "memory/reference.txt", readonly: true },
+        origin: { sourceId: "application", readonly: false },
       },
     ]);
 
@@ -148,7 +161,7 @@ memories:
   ])("rejects %s", async (_name, yaml, message) => {
     const root = await temporaryWorkspace(yaml);
     await expect(
-      WorkspaceMemoryRegistryStore.load(root, drivers()),
+      WorkspaceMemoryRegistryStore.load([source(root)], drivers()),
     ).rejects.toThrow(message);
   });
 
@@ -156,7 +169,10 @@ memories:
     const root = await temporaryWorkspace(
       "version: 1\nmemories:\n  document:\n    type: file\n    config:\n      path: before.txt\n",
     );
-    const store = await WorkspaceMemoryRegistryStore.load(root, drivers());
+    const store = await WorkspaceMemoryRegistryStore.load(
+      [source(root)],
+      drivers(),
+    );
     await fs.writeFile(
       path.join(root, "config", "memories.yaml"),
       "version: 1\nmemories:\n  document:\n    type: file\n    config:\n      path: after.txt\n",

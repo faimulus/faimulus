@@ -9,6 +9,8 @@ import {
   ConfiguredApiKey,
   InteractionRequestRecord,
   type RuntimeLogger,
+  parseWorkflowReferenceKey,
+  workflowReferenceKey,
 } from "@faimulus/core";
 import {
   logRequestCompletion,
@@ -91,7 +93,6 @@ export async function buildApp(
   });
   const discoveredWorkflows = sharedApplication.discoveredWorkflows;
   const workspaceDrivers = sharedApplication.drivers;
-  const workflowsRoot = path.join(sharedApplication.workspaceRoot, "workflows");
   if (sharedApplication.channelRuntime && config.channelSecret.length < 16) {
     await sharedApplication.close();
     throw new Error("CHANNEL_SECRET must contain at least 16 characters");
@@ -133,7 +134,7 @@ export async function buildApp(
   const scheduleStore = sharedApplication.stores.schedules;
   const workflowIdByPath = new Map(
     discoveredWorkflows.map((workflow) => [
-      path.relative(workflowsRoot, workflow.flowPath).split(path.sep).join("/"),
+      workflowReferenceKey(workflow),
       workflow.manifest.id,
     ]),
   );
@@ -145,7 +146,9 @@ export async function buildApp(
         .map((item: InteractionRequestRecord) => ({
           requestId: item.continuationId,
           runId: item.run.id,
-          workflowId: workflowIdByPath.get(item.run.flowPath),
+          workflowId:
+            workflowIdByPath.get(item.run.workflowReference) ??
+            parseWorkflowReferenceKey(item.run.workflowReference)?.workflowId,
           scheduleId: item.run.scheduleId,
           questions: interactionQuestions(item.checkpoint.request),
           private: item.private,
@@ -175,7 +178,14 @@ export async function buildApp(
     app.log.info(
       {
         component: "server",
-        workspaceRoot: sharedApplication.workspaceRoot,
+        workspaceSources: sharedApplication.workspaceSources.map(
+          ({ id, priority, readonly, writeTarget }) => ({
+            id,
+            priority,
+            readonly,
+            writeTarget: !!writeTarget,
+          }),
+        ),
         runDataDir: sharedApplication.runDataDir,
         workflowCount: discoveredWorkflows.length,
         providerDriverCount: workspaceDrivers.providers.length,
@@ -210,7 +220,6 @@ export async function buildApp(
   registerChannelIntegrationRoutes(app, {
     registry: channelIntegrations,
     workflows: discoveredWorkflows,
-    workflowRoot: workflowsRoot,
     asyncRuns,
   });
   if (channelRuntime) {
@@ -227,7 +236,6 @@ export async function buildApp(
   registerAiModelRoutes(app, aiProviderRegistry, aiModelRegistryStore);
   registerMemoryRoutes(app, memoryDriverRegistry, memoryRegistryStore);
   registerRunRoutes(app, {
-    workflowRoot: workflowsRoot,
     store: runStore,
     asyncRuns,
     execution,
@@ -237,7 +245,6 @@ export async function buildApp(
     authorizationStore,
   });
   registerInteractionRequestRoutes(app, {
-    workflowRoot: workflowsRoot,
     workflows: discoveredWorkflows,
     runStore,
     asyncRuns,
@@ -252,7 +259,6 @@ export async function buildApp(
     launches: sharedApplication.launches,
     workflows: discoveredWorkflows,
     runStore,
-    workflowRoot: workflowsRoot,
     authorizationStore,
   });
   return app;

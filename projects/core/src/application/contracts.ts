@@ -47,9 +47,10 @@ import type { ScheduleService } from "../runtime/schedule/service";
 import type { ScheduleStore } from "../runtime/schedule/store";
 import type { RuntimeStores } from "../runtime/storage";
 import type { Environment } from "../utils/yaml";
+import type { WorkspaceSource } from "../workspace/sources";
 
 export interface CreateFaimulusApplicationOptions {
-  workspaceRoot?: string;
+  workspaceSources?: readonly WorkspaceSource[];
   runDataDir?: string;
   environment?: Environment;
   workspaceDiscoveryMode?: "strict" | "degraded";
@@ -94,7 +95,7 @@ export interface CreateFaimulusApplicationOptions {
 
 /** Shared Node application used by HTTP and other local adapters. */
 export interface FaimulusApplication {
-  readonly workspaceRoot: string;
+  readonly workspaceSources: readonly WorkspaceSource[];
   readonly runDataDir: string;
   readonly discoveredWorkflows: readonly DiscoveredWorkflow[];
   readonly drivers: LoadedWorkspaceDrivers;

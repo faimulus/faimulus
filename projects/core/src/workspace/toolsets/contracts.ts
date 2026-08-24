@@ -1,3 +1,5 @@
+import type { WorkspaceOrigin } from "../sources";
+
 /** Data contract describing MCP streamable HTTP provider. */
 export interface McpStreamableHttpProvider {
   type: "mcp-streamable-http";
@@ -11,6 +13,7 @@ export interface ToolsetRecord {
   label: string;
   provider: McpStreamableHttpProvider;
   enabled: boolean;
+  origin: WorkspaceOrigin;
 }
 
 /** Persisted representation of tool policy. */

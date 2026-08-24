@@ -1,11 +1,15 @@
-import path from "node:path";
 import type {
   McpStreamableHttpProvider,
   ToolPolicyRecord,
   ToolsetRecord,
   ToolsetRegistryStore,
 } from "./contracts";
-import { loadYaml, type Environment } from "../../utils/yaml";
+import type { Environment } from "../../utils/yaml";
+import {
+  loadWorkspaceCollection,
+  workspaceDocument,
+  type WorkspaceSource,
+} from "../sources";
 
 interface ToolsetConfiguration {
   label: string;
@@ -30,11 +34,17 @@ export class WorkspaceToolsetRegistryStore implements ToolsetRegistryStore {
 
   /** Performs the load operation for the workspace toolset registry store. */
   static async load(
-    workspaceRoot: string,
+    workspaceSources: readonly WorkspaceSource[],
     environment: Environment = {},
   ): Promise<WorkspaceToolsetRegistryStore> {
-    const configFilename = path.join(workspaceRoot, "config", "toolsets.yaml");
-    const document = await loadYaml(configFilename, environment);
+    const configFilename = "toolsets.yaml";
+    const configurationEntries = await loadWorkspaceCollection(
+      workspaceSources,
+      configFilename,
+      "toolsets",
+      environment,
+    );
+    const document = workspaceDocument("toolsets", configurationEntries);
     const configurations = parseToolsets(document, configFilename);
     const records: ToolsetRecord[] = [];
     const policies: ToolPolicyRecord[] = [];
@@ -44,6 +54,7 @@ export class WorkspaceToolsetRegistryStore implements ToolsetRegistryStore {
         label: toolset.label,
         provider: structuredClone(toolset.provider),
         enabled: toolset.enabled,
+        origin: configurationEntries.get(name)!.origin,
       });
       for (const [toolName, action] of Object.entries(toolset.policies))
         policies.push({ toolsetName: name, toolName, action });

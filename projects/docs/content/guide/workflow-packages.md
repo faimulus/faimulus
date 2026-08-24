@@ -1,6 +1,8 @@
 # Workflow packages
 
-Each discoverable workflow is an immediate child directory of `WORKSPACE_ROOT/workflows`. It contains a mandatory `manifest.yaml`, a referenced flow file, and optional scripts, prompts, or fixtures.
+Each discoverable workflow is an immediate child directory of a configured workspace source's `workflows/` directory. It contains a mandatory `manifest.yaml`, a referenced flow file, and optional scripts, prompts, or fixtures.
+
+When sources contain the same manifest ID, the definition from the source with the higher numeric priority is effective. Equal-priority duplicates fail startup. An invalid higher-priority package still claims its ID; degraded discovery reports and skips it rather than exposing a lower-priority package with that ID. Workflow descriptors expose the selected source as `origin: { sourceId, readonly }`.
 
 Server startup uses strict discovery by default: invalid workflow or driver packages fail startup. Set `WORKSPACE_DISCOVERY_MODE=degraded` to retain healthy packages; skipped items are logged and make `/ready` report a degraded state.
 

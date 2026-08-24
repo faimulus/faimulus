@@ -19,6 +19,7 @@ export function registerMemoryRoutes(
       displayName: definition.displayName,
       supportedScopes: [...definition.supportedScopes],
       configSchema: definition.configSchema,
+      ...("origin" in definition ? { origin: definition.origin } : {}),
     })),
   );
 

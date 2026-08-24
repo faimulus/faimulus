@@ -55,9 +55,11 @@ export class SqliteRunStore implements RunStore, WorkflowCheckpointStore {
     return this.runs.find(id);
   }
 
-  /** Finds an entry in the SQLite run store by active by flow path. */
-  findActiveByFlowPath(flowPath: string): Promise<AsyncRunRecord[]> {
-    return this.runs.findActiveByFlowPath(flowPath);
+  /** Finds active runs for a durable workflow reference. */
+  findActiveByWorkflowReference(
+    workflowReference: string,
+  ): Promise<AsyncRunRecord[]> {
+    return this.runs.findActiveByWorkflowReference(workflowReference);
   }
 
   /** Finds an entry in the SQLite run store by active by schedule ID. */

@@ -65,7 +65,7 @@ Unlike provider, memory, and channel drivers, toolsets are typically remote inte
 
 ## Execution flow
 
-1. A host adapter creates the core application, which loads workspace configuration and discovers immediate child directories of `WORKSPACE_ROOT/workflows` that contain `manifest.yaml` or `flow.yaml`.
+1. A host adapter creates the core application, which merges configuration and workflow packages from the prioritized `WORKSPACE_SOURCES` directories.
 2. Core bounds file references to the workflow root, parses YAML and inline sources, validates node schemas and graph structure, and performs dependency preflight.
 3. A synchronous request executes immediately. An asynchronous request is recorded in SQLite and consumed by the concurrency-limited run service.
 4. The built-in scheduler runs ready nodes in parallel unless node semantics require sequential execution. A configured compatible runner may accept ordinary remote-safe runs.

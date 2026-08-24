@@ -6,7 +6,17 @@ const child = spawn(command, ["run", "dev", "-w", "@faimulus/server"], {
   stdio: "inherit",
   env: {
     ...process.env,
-    WORKSPACE_ROOT: process.env.WORKSPACE_ROOT ?? path.resolve("workspace"),
+    WORKSPACE_SOURCES:
+      process.env.WORKSPACE_SOURCES ??
+      JSON.stringify([
+        {
+          id: "application",
+          path: path.resolve("workspace"),
+          priority: 0,
+          readonly: false,
+          writeTarget: true,
+        },
+      ]),
   },
 });
 

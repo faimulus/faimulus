@@ -6,11 +6,13 @@ import { runnerRegistryFromEnvironmentValue } from "../runners/configuration";
 import { ToolsetCatalog } from "../toolsets/catalog";
 import {
   createWorkflowCatalog,
-  discoverWorkflows,
+  discoverWorkspaceWorkflows,
   type DiscoveredWorkflow,
 } from "../workflow/manifest";
 import {
+  discoverWorkspaceDriverClaims,
   loadWorkspaceDrivers,
+  type LoadedWorkspaceDrivers,
   type WorkspaceDriverIssue,
 } from "../drivers/workspace-drivers";
 import { prepareWorkspaceDriverDependencies } from "../drivers/workspace-driver-dependencies";
@@ -45,6 +47,14 @@ import type {
   WorkspaceDiscoveryIssue,
 } from "./contracts";
 import { FaimulusError } from "../errors";
+import {
+  resolveWorkspaceSources,
+  workspaceOrigin,
+  type WorkspaceSource,
+} from "../workspace/sources";
+import { workflowReferenceKey } from "../workflow/path";
+import { parseWorkflowReferenceKey } from "../workflow/path";
+import { loadWorkflow } from "../workflow/loader";
 
 export { FaimulusApplicationError } from "./errors";
 export type {
@@ -102,13 +112,14 @@ export async function createFaimulusApplication(
   options: CreateFaimulusApplicationOptions = {},
 ): Promise<FaimulusApplication> {
   const environment = options.environment ?? {};
-  const workspaceRoot = path.resolve(
-    options.workspaceRoot ?? environment["WORKSPACE_ROOT"] ?? process.cwd(),
+  const workspaceSources = resolveWorkspaceSources(
+    options.workspaceSources,
+    environment,
   );
   const runDataDir = path.resolve(
     options.runDataDir ??
       environment["RUN_DATA_DIR"] ??
-      path.join(workspaceRoot, "data"),
+      path.join(process.cwd(), "data"),
   );
   const logger = options.logger ?? silentRuntimeLogger;
   const secretResolver =
@@ -124,8 +135,8 @@ export async function createFaimulusApplication(
       "configuration",
     );
   const discoveryIssues: WorkspaceDiscoveryIssue[] = [];
-  const discoveredWorkflows = await discoverWorkflows(
-    path.join(workspaceRoot, "workflows"),
+  const discoveredWorkflows = await discoverWorkspaceWorkflows(
+    workspaceSources,
     {
       strict: discoveryMode === "strict",
       onIssue: (issue) => {
@@ -140,25 +151,17 @@ export async function createFaimulusApplication(
       },
     },
   );
-  const configuredDependencyRoot =
-    options.workspaceDriverDependencyRoot ??
-    environment["WORKSPACE_DRIVER_DEPENDENCY_ROOT"];
-  const dependencyRoot = configuredDependencyRoot
-    ? path.resolve(configuredDependencyRoot)
-    : await prepareWorkspaceDriverDependencies({
-        workspaceRoot,
-        runDataDir,
-        environment,
-      });
-  const drivers = await loadWorkspaceDrivers({
-    workspaceRoot,
+  const drivers = await loadDriversFromSources(
+    workspaceSources,
     runDataDir,
-    dependencyRoot,
-    onIssue: (issue) => {
+    environment,
+    options.workspaceDriverDependencyRoot ??
+      environment["WORKSPACE_DRIVER_DEPENDENCY_ROOT"],
+    (issue) => {
       discoveryIssues.push({ kind: "driver", issue });
       options.onDriverIssue?.(issue);
     },
-  });
+  );
   if (discoveryMode === "strict" && drivers.issues.length)
     throw new FaimulusError(
       "WORKSPACE_DISCOVERY_FAILED",
@@ -177,20 +180,20 @@ export async function createFaimulusApplication(
   const aiModels =
     options.aiModelRegistryStore ??
     (await WorkspaceAiModelRegistryStore.load(
-      workspaceRoot,
+      workspaceSources,
       providers,
       environment,
     ));
   const memories =
     options.memoryRegistryStore ??
     (await WorkspaceMemoryRegistryStore.load(
-      workspaceRoot,
+      workspaceSources,
       memoryDrivers,
       environment,
     ));
   const toolsets =
     options.toolsetRegistryStore ??
-    (await WorkspaceToolsetRegistryStore.load(workspaceRoot, environment));
+    (await WorkspaceToolsetRegistryStore.load(workspaceSources, environment));
   const runDatabaseFile =
     options.runDatabaseFile ?? path.join(runDataDir, "runs.sqlite");
   const configDatabaseFile =
@@ -243,13 +246,23 @@ export async function createFaimulusApplication(
   const applicationEventStore =
     options.applicationEventStore ?? defaultStorage!.applicationEvents;
   const workflowCatalog = createWorkflowCatalog(discoveredWorkflows);
-  const configuration = new WorkspaceConfigurationStore(workspaceRoot);
+  const configuration = new WorkspaceConfigurationStore(
+    workspaceSources,
+    environment,
+  );
   const backgroundServices: BackgroundService[] = [
     ...(options.backgroundServices ?? []),
   ];
   logger.info(
     {
-      workspaceRoot,
+      workspaceSources: workspaceSources.map(
+        ({ id, priority, readonly, writeTarget }) => ({
+          id,
+          priority,
+          readonly,
+          writeTarget: !!writeTarget,
+        }),
+      ),
       runDataDir,
       workflowCount: discoveredWorkflows.length,
       providerDriverCount: drivers.providers.length,
@@ -273,7 +286,13 @@ export async function createFaimulusApplication(
     return workflow;
   };
 
-  const workflowsRoot = path.join(workspaceRoot, "workflows");
+  const workflowsByReference = new Map(
+    discoveredWorkflows.map((workflow) => [
+      workflowReferenceKey(workflow),
+      workflow,
+    ]),
+  );
+  const workflowsRoot = process.cwd();
   const execution = new WorkflowExecutionService({
     modelCatalog: options.modelCatalog,
     aiModelRegistryStore: aiModels,
@@ -313,6 +332,29 @@ export async function createFaimulusApplication(
     eventHub: runEvents,
     execution,
     workflowRoot: workflowsRoot,
+    workflowResolver: async (reference) => {
+      const workflow = workflowsByReference.get(reference);
+      if (workflow) return workflow;
+      const parsed = parseWorkflowReferenceKey(reference);
+      const source = workspaceSources.find(
+        (candidate) => candidate.id === parsed?.sourceId,
+      );
+      if (!parsed || !source)
+        throw new FaimulusError(
+          "WORKFLOW_SOURCE_UNAVAILABLE",
+          "The workflow source used by this run is no longer available.",
+          "configuration",
+        );
+      const workflowRoot = path.join(source.path, "workflows");
+      const flowPath = path.resolve(
+        workflowRoot,
+        parsed.sourceRelativeFlowPath,
+      );
+      return {
+        flowPath,
+        workflow: await loadWorkflow(flowPath, { rootDir: workflowRoot }),
+      };
+    },
     log: logger,
     concurrency:
       options.asyncConcurrency ??
@@ -336,13 +378,11 @@ export async function createFaimulusApplication(
   });
   const launches = new WorkflowLaunchService(
     discoveredWorkflows,
-    workflowsRoot,
     execution,
     asyncRuns,
     logger,
   );
   const scheduler = new ScheduleService({
-    workflowRoot: workflowsRoot,
     discoveredWorkflows,
     store: schedules,
     runStore: runs,
@@ -365,11 +405,14 @@ export async function createFaimulusApplication(
     for (const driver of drivers.channels) {
       if (channelTypes.has(driver.type)) {
         const issue: WorkspaceDriverIssue = {
+          sourceId: driver.origin.sourceId,
           kind: "channel",
           driverName: driver.type,
           type: driver.type,
           manifestPath: path.join(
-            workspaceRoot,
+            workspaceSources.find(
+              (source) => source.id === driver.origin.sourceId,
+            )!.path,
             "drivers",
             "channel",
             driver.type,
@@ -393,7 +436,6 @@ export async function createFaimulusApplication(
     }
     channelClient = new LocalFaimulusClient({
       channelId,
-      workflowRoot: workflowsRoot,
       workflows: discoveredWorkflows,
       asyncRuns,
       runStore: runs,
@@ -440,7 +482,7 @@ export async function createFaimulusApplication(
   );
 
   const application: FaimulusApplication = {
-    workspaceRoot,
+    workspaceSources,
     runDataDir,
     discoveredWorkflows,
     drivers,
@@ -512,4 +554,110 @@ export async function createFaimulusApplication(
     close: () => lifecycle.close(),
   };
   return application;
+}
+
+async function loadDriversFromSources(
+  sources: readonly WorkspaceSource[],
+  runDataDir: string,
+  environment: Environment,
+  configuredDependencyRoot: string | undefined,
+  onIssue: (issue: WorkspaceDriverIssue) => void,
+): Promise<LoadedWorkspaceDrivers> {
+  type Provider = LoadedWorkspaceDrivers["providers"][number];
+  type Memory = LoadedWorkspaceDrivers["memories"][number];
+  type Channel = LoadedWorkspaceDrivers["channels"][number];
+  const winners = new Map<
+    string,
+    {
+      source: WorkspaceSource;
+      value?: Provider | Memory | Channel;
+      kind: "provider" | "memory" | "channel";
+    }
+  >();
+  const issues: WorkspaceDriverIssue[] = [];
+  const selectedSources = new Map<string, WorkspaceSource>();
+  for (const source of sources) {
+    for (const driver of await discoverWorkspaceDriverClaims(source.path)) {
+      const key = `${driver.kind}\0${driver.type}`;
+      const existing = selectedSources.get(key);
+      if (existing?.priority === source.priority && existing.id !== source.id)
+        throw new FaimulusError(
+          "WORKSPACE_DRIVER_CONFLICT",
+          `Driver '${driver.kind}/${driver.type}' is defined by equal-priority sources '${existing.id}' and '${source.id}'.`,
+          "configuration",
+        );
+      if (!existing || source.priority > existing.priority)
+        selectedSources.set(key, source);
+    }
+  }
+  const claim = (
+    source: WorkspaceSource,
+    kind: "provider" | "memory" | "channel",
+    type: string,
+    value?: Provider | Memory | Channel,
+  ) => {
+    const key = `${kind}\0${type}`;
+    const existing = winners.get(key);
+    if (existing?.source.id === source.id) return;
+    if (existing?.source.priority === source.priority)
+      throw new FaimulusError(
+        "WORKSPACE_DRIVER_CONFLICT",
+        `Driver '${kind}/${type}' is defined by equal-priority sources '${existing.source.id}' and '${source.id}'.`,
+        "configuration",
+      );
+    if (!existing || source.priority > existing.source.priority)
+      winners.set(key, { source, value, kind });
+  };
+
+  for (const source of sources) {
+    const hasSelectedDriver = [...selectedSources.values()].some(
+      (selected) => selected.id === source.id,
+    );
+    const dependencyRoot = hasSelectedDriver
+      ? configuredDependencyRoot
+        ? path.resolve(configuredDependencyRoot)
+        : await prepareWorkspaceDriverDependencies({
+            workspaceRoot: source.path,
+            runDataDir,
+            environment,
+          })
+      : undefined;
+    const loaded = await loadWorkspaceDrivers({
+      workspaceRoot: source.path,
+      runDataDir,
+      dependencyRoot,
+      origin: workspaceOrigin(source),
+      acceptDriver: (kind, type) =>
+        selectedSources.get(`${kind}\0${type}`)?.id === source.id,
+      onIssue: (raw) => {
+        const issue = { ...raw, sourceId: source.id };
+        issues.push(issue);
+        onIssue(issue);
+      },
+    });
+    for (const driver of loaded.providers)
+      claim(source, "provider", driver.type, driver);
+    for (const driver of loaded.memories)
+      claim(source, "memory", driver.type, driver);
+    for (const driver of loaded.channels)
+      claim(source, "channel", driver.type, driver);
+    for (const issue of loaded.issues)
+      if (issue.type) claim(source, issue.kind, issue.type);
+  }
+  const active = [...winners.values()].filter(
+    (entry): entry is typeof entry & { value: Provider | Memory | Channel } =>
+      entry.value !== undefined,
+  );
+  return {
+    providers: active
+      .filter((entry) => entry.kind === "provider")
+      .map((entry) => entry.value as Provider),
+    memories: active
+      .filter((entry) => entry.kind === "memory")
+      .map((entry) => entry.value as Memory),
+    channels: active
+      .filter((entry) => entry.kind === "channel")
+      .map((entry) => entry.value as Channel),
+    issues,
+  };
 }

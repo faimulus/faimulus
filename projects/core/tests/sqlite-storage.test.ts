@@ -30,7 +30,7 @@ describe("SQLite runtime storage", () => {
     const first = createSqliteRuntimeStorage(options);
     const run = await first.runs.enqueue({
       id: "run-1",
-      flowPath: "echo/flow.yaml",
+      workflowReference: "echo/flow.yaml",
       input: { value: "persisted" },
       requestId: "request-1",
     });

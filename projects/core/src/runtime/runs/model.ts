@@ -46,7 +46,7 @@ export interface RunNodeSnapshot {
 /** Persisted representation of async run. */
 export interface AsyncRunRecord {
   id: string;
-  flowPath: string;
+  workflowReference: string;
   input: unknown;
   status: AsyncRunStatus;
   requestId: string;
@@ -91,7 +91,7 @@ export interface RunEvent {
 /** Data contract describing create async run. */
 export interface CreateAsyncRun {
   id?: string;
-  flowPath: string;
+  workflowReference: string;
   input: unknown;
   requestId: string;
   callbackUrl?: string;
@@ -143,7 +143,9 @@ export interface RunStore {
   enqueue(run: CreateAsyncRun): Promise<AsyncRunRecord>;
   list(limit?: number): Promise<AsyncRunRecord[]>;
   find(id: string): Promise<AsyncRunRecord | undefined>;
-  findActiveByFlowPath(flowPath: string): Promise<AsyncRunRecord[]>;
+  findActiveByWorkflowReference(
+    workflowReference: string,
+  ): Promise<AsyncRunRecord[]>;
   findActiveByScheduleId(scheduleId: string): Promise<AsyncRunRecord[]>;
   findByContinuation(id: string): Promise<AsyncRunRecord | undefined>;
   claimNext(): Promise<AsyncRunRecord | undefined>;

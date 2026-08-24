@@ -6,7 +6,7 @@
 
 ## Asynchronous runs
 
-`POST /api/runs/async` accepts the same `flowPath` and `input`, plus optional `debug` and `callbackUrl`. It returns `202`, a `Location` header, and a run ID. Poll `GET /api/runs/:id`: active states return `202`; terminal states return `200`.
+`POST /api/runs/async` accepts the same `workflowId` and `input`, plus optional `debug` and `callbackUrl`. It returns `202`, a `Location` header, and a run ID. Poll `GET /api/runs/:id`: active states return `202`; terminal states return `200`.
 
 Async statuses are `queued`, `running`, `paused`, `suspended`, `cancelled`, `success`, and `failure`. Debug runs execute one node at a time and pause for `POST /api/runs/:id/continue`. Cancel with `POST /api/runs/:id/cancel`.
 

@@ -8,13 +8,15 @@ All error responses use `{ "error": { "code": string, "message": string, "reques
 | ------ | ------------------------ | ----------------------------------------------------------------------------------- |
 | `GET`  | `/health`                | `{ "status": "ok" }`                                                                |
 | `GET`  | `/ready`                 | `{ "status": "ready" }`, or HTTP 503 with degraded workspace issues                 |
-| `POST` | `/api/runs`              | Execute `{ flowPath, input?, authorizationToken?, sessionId? }` synchronously       |
+| `POST` | `/api/runs`              | Execute `{ workflowId, input?, authorizationToken?, sessionId? }` synchronously     |
 | `POST` | `/api/runs/async`        | Add `debug?`, `callbackUrl?`, and `interactionRequest?`; returns `202` and location |
 | `GET`  | `/api/runs/:id`          | Public durable run; `202` while active, `200` terminal, `404` missing               |
 | `POST` | `/api/runs/:id/continue` | Advance a paused debug run                                                          |
 | `POST` | `/api/runs/:id/cancel`   | Cancel queued, active, paused, or suspended work                                    |
 
-`flowPath` is relative to `WORKSPACE_ROOT/workflows`; traversal outside it returns a stable boundary error. A public run includes timestamps, result/error, continuation, callback delivery state, node states, and status URL.
+`workflowId` selects the effective discovered workflow after workspace source priorities are applied. Filesystem paths are not accepted by the run API. A public run includes timestamps, result/error, continuation, callback delivery state, node states, and status URL.
+
+Layered workspace descriptors and registry records include `origin: { sourceId, readonly }`. This provenance appears on webhook and schedulable-workflow descriptors, channel workflow descriptors, workspace-loaded driver descriptors, AI models, memories, and toolsets. Programmatically registered drivers may omit it.
 
 Async debug runs move in `paused`/`running` transitions and only advance after `POST /api/runs/:id/continue`.
 

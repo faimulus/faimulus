@@ -165,7 +165,7 @@ describe("durable asynchronous runs", () => {
       },
     });
     const run = await store.enqueue({
-      flowPath: "flow.yaml",
+      workflowReference: "flow.yaml",
       input: {},
       requestId: "request",
     });
@@ -198,7 +198,7 @@ describe("durable asynchronous runs", () => {
     const accepted = await app.inject({
       method: "POST",
       url: "/api/runs/async",
-      payload: { flowPath: "flow.yaml", input: { value: 4 } },
+      payload: { workflowId: "flow", input: { value: 4 } },
     });
     expect(accepted.statusCode).toBe(202);
     expect(accepted.headers.location).toBe(accepted.json().statusUrl);
@@ -211,7 +211,7 @@ describe("durable asynchronous runs", () => {
     const synchronous = await app.inject({
       method: "POST",
       url: "/api/runs",
-      payload: { flowPath: "flow.yaml", input: 5 },
+      payload: { workflowId: "flow", input: 5 },
     });
     expect(synchronous.statusCode).toBe(200);
     expect(synchronous.json().finalEnvelope.output).toBe(5);
@@ -244,7 +244,7 @@ describe("durable asynchronous runs", () => {
           method: "POST",
           url: "/api/runs/async",
           payload: {
-            flowPath: "flow.yaml",
+            workflowId: "flow",
             interactionRequest: { private: false },
           },
         })
@@ -254,7 +254,7 @@ describe("durable asynchronous runs", () => {
       method: "POST",
       url: "/api/runs/async",
       payload: {
-        flowPath: "flow.yaml",
+        workflowId: "flow",
         callbackUrl: "https://hooks.example.com/result",
       },
     });
@@ -264,7 +264,7 @@ describe("durable asynchronous runs", () => {
   it("recovers running records", async () => {
     const store = new SqliteRunStore(":memory:");
     const run = await store.enqueue({
-      flowPath: "flow.yaml",
+      workflowReference: "flow.yaml",
       input: { file: "payload" },
       requestId: "request",
     });
@@ -277,7 +277,7 @@ describe("durable asynchronous runs", () => {
   it("serializes run records consistently without exposing private input", async () => {
     const store = new SqliteRunStore(":memory:");
     const run = await store.enqueue({
-      flowPath: "private-flow.yaml",
+      workflowReference: "private-flow.yaml",
       input: { private: "payload" },
       requestId: "request",
       callbackUrl: "https://hooks.example.com/result",
@@ -293,6 +293,7 @@ describe("durable asynchronous runs", () => {
     expect(serialized).not.toHaveProperty("id");
     expect(serialized).not.toHaveProperty("input");
     expect(serialized).not.toHaveProperty("flowPath");
+    expect(serialized).not.toHaveProperty("workflowReference");
     expect(serialized).not.toHaveProperty("callbackUrl");
     store.close();
   });
@@ -301,32 +302,34 @@ describe("durable asynchronous runs", () => {
     const store = new SqliteRunStore(":memory:");
     const first = await store.enqueue({
       id: "run-a",
-      flowPath: "book-document/flow.yaml",
+      workflowReference: "book-document/flow.yaml",
       input: { private: "first" },
       requestId: "request-a",
     });
     await store.enqueue({
       id: "run-b",
-      flowPath: "other-workflow/flow.yaml",
+      workflowReference: "other-workflow/flow.yaml",
       input: {},
       requestId: "request-b",
     });
     const latest = await store.enqueue({
       id: "run-c",
-      flowPath: "book-document/flow.yaml",
+      workflowReference: "book-document/flow.yaml",
       input: { private: "latest" },
       requestId: "request-c",
     });
     await new Promise((resolve) => setTimeout(resolve, 2));
     const newest = await store.enqueue({
       id: "run-d",
-      flowPath: "book-document/flow.yaml",
+      workflowReference: "book-document/flow.yaml",
       input: {},
       requestId: "request-d",
     });
     await store.complete(first.id, "success", {});
 
-    const runs = await store.findActiveByFlowPath("book-document/flow.yaml");
+    const runs = await store.findActiveByWorkflowReference(
+      "book-document/flow.yaml",
+    );
 
     expect(runs.map(({ id }: { id: string }) => id)).toEqual([
       newest.id,
@@ -346,7 +349,7 @@ describe("durable asynchronous runs", () => {
         await app.inject({
           method: "POST",
           url: "/api/runs/async",
-          payload: { flowPath: "flow.yaml", debug: true },
+          payload: { workflowId: "flow", debug: true },
         })
       ).json().runId as string;
 
@@ -392,7 +395,7 @@ describe("durable asynchronous runs", () => {
       method: "POST",
       url: "/api/runs/async",
       payload: {
-        flowPath: "flow.yaml",
+        workflowId: "flow",
         debug: true,
       },
     });
@@ -483,7 +486,7 @@ describe("durable asynchronous runs", () => {
       }),
     });
     const run = await store.enqueue({
-      flowPath: "flow.yaml",
+      workflowReference: "flow.yaml",
       input: {},
       requestId: "request",
       callbackUrl: "https://hooks.example.com/result",

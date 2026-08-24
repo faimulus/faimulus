@@ -99,7 +99,12 @@ describe("channel integration API", () => {
     ]);
     const workflows = await app.inject("/api/channels/host/workflows");
     expect(workflows.json()).toEqual([
-      { id: "echo", name: "Echo", description: "Echo input." },
+      {
+        id: "echo",
+        name: "Echo",
+        description: "Echo input.",
+        origin: { sourceId: "application", readonly: false },
+      },
     ]);
     const created = await app.inject({
       method: "POST",
@@ -138,7 +143,7 @@ describe("channel integration API", () => {
     const filename = path.join(directory, "runs.sqlite");
     const first = new SqliteRunStore(filename);
     const run = await first.enqueue({
-      flowPath: "echo/flow.yaml",
+      workflowReference: "application:echo:echo/flow.yaml",
       input: {},
       requestId: "request-1",
       callbackUrl: "http://whatsapp-server/callback",
@@ -195,7 +200,12 @@ describe("channel integration API", () => {
       headers: { authorization },
     });
     expect(workflows.json()).toEqual([
-      { id: "echo", name: "Echo", description: "Echo input." },
+      {
+        id: "echo",
+        name: "Echo",
+        description: "Echo input.",
+        origin: { sourceId: "application", readonly: false },
+      },
     ]);
 
     const request = {

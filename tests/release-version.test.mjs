@@ -111,8 +111,9 @@ test("creates GitHub releases after registry publication", async () => {
     npmWorkflow,
     /create-github-release:[\s\S]*?needs: publish[\s\S]*?permissions:\r?\n\s+contents: write/,
   );
-  assert.match(npmWorkflow, /git tag --list 'driver-sdk-v\*'/);
-  assert.match(npmWorkflow, /--generate-notes/);
+  assert.match(npmWorkflow, /changelog\.mjs extract driver-sdk/);
+  assert.match(npmWorkflow, /--notes-file/);
+  assert.doesNotMatch(npmWorkflow, /--generate-notes/);
   assert.match(npmWorkflow, /gh release create/);
   assert.match(npmWorkflow, /--latest=false/);
 
@@ -120,13 +121,34 @@ test("creates GitHub releases after registry publication", async () => {
     applicationWorkflow,
     /create-github-release:[\s\S]*?needs: publish-server[\s\S]*?permissions:\r?\n\s+contents: write/,
   );
-  assert.match(applicationWorkflow, /git tag --list 'v\*'/);
-  assert.match(applicationWorkflow, /--generate-notes/);
+  assert.match(applicationWorkflow, /changelog\.mjs extract application/);
+  assert.match(applicationWorkflow, /--notes-file/);
+  assert.doesNotMatch(applicationWorkflow, /--generate-notes/);
   assert.match(applicationWorkflow, /gh release create/);
   assert.match(applicationWorkflow, /--latest(?:\s|$)/);
   assert.match(
     applicationWorkflow,
     /update-dockerhub-description:[\s\S]*?needs: publish-server/,
+  );
+});
+
+test("release helpers promote and commit curated changelogs", async () => {
+  const helper = await readFile(
+    path.join(repositoryRoot, "scripts/release-tag.mjs"),
+    "utf8",
+  );
+
+  assert.match(
+    helper,
+    /promoteChangelogFile\([\s\S]*?"application"[\s\S]*?"CHANGELOG\.md"/,
+  );
+  assert.match(
+    helper,
+    /promoteChangelogFile\([\s\S]*?"driver-sdk"[\s\S]*?projects\/driver-sdk\/CHANGELOG\.md/,
+  );
+  assert.match(
+    helper,
+    /release: driver-sdk v\$\{nextVersion\}[\s\S]*?push[\s\S]*?--atomic/,
   );
 });
 

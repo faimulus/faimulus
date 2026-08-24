@@ -8,7 +8,7 @@ Send `debug: true` with `POST /api/runs/async` (or webhook async routes where su
 
 ```json
 {
-  "flowPath": "book-document/flow.yaml",
+  "workflowId": "book-document",
   "input": { "document": "hello" },
   "debug": true
 }

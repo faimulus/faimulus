@@ -80,27 +80,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-
-          previous_tag="$(
-            git tag --list 'driver-sdk-v*' |
-              grep -E '^driver-sdk-v[0-9]+\.[0-9]+\.[0-9]+$' |
-              sort -V |
-              awk -v current="${GITHUB_REF_NAME}" '
-                $0 == current { print previous; exit }
-                { previous = $0 }
-              '
-          )"
+          version="${GITHUB_REF_NAME#driver-sdk-v}"
+          notes_file="${RUNNER_TEMP}/release-notes.md"
+          node scripts/changelog.mjs extract driver-sdk "${version}" > "${notes_file}"
 
           args=(
             "${GITHUB_REF_NAME}"
             --repo "${GITHUB_REPOSITORY}"
             --verify-tag
             --title "${GITHUB_REF_NAME}"
-            --generate-notes
+            --notes-file "${notes_file}"
             --latest=false
           )
-          if [[ -n "${previous_tag}" ]]; then
-            args+=(--notes-start-tag "${previous_tag}")
-          fi
 
           gh release create "${args[@]}"

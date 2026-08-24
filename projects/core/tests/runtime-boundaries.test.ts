@@ -1,4 +1,3 @@
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   capabilityGrants,
@@ -8,7 +7,7 @@ import {
   launchAuthorization,
   localDateTimeToUtc,
   parseChannelIntegrations,
-  workflowRelativePath,
+  workflowReferenceKey,
   type DiscoveredWorkflow,
 } from "../src";
 
@@ -86,11 +85,12 @@ describe("shared runtime boundaries", () => {
         timeZone: "Europe/Prague",
       }),
     ).toBe("2026-01-15T09:30:00.000Z");
-    const root = path.join("workspace", "workflows");
     expect(
-      workflowRelativePath(root, {
-        flowPath: path.join(root, "example", "flow.yaml"),
+      workflowReferenceKey({
+        origin: { sourceId: "builtin", readonly: true },
+        manifest: { id: "example" },
+        sourceRelativeFlowPath: "example/flow.yaml",
       } as DiscoveredWorkflow),
-    ).toBe("example/flow.yaml");
+    ).toBe("builtin:example:example/flow.yaml");
   });
 });

@@ -7,6 +7,11 @@ import { loadWorkflow } from "./loader";
 import type { WorkflowDocument, WorkflowToolManifest } from "./contracts";
 import type { WorkflowCapability } from "../permissions/contracts";
 import { WorkflowCatalog } from "./catalog";
+import {
+  workspaceOrigin,
+  type WorkspaceOrigin,
+  type WorkspaceSource,
+} from "../workspace/sources";
 
 /** Operating modes supported by webhook execution. */
 export type WebhookExecutionMode = "sync" | "async";
@@ -121,10 +126,13 @@ export interface DiscoveredWorkflow {
   directory: string;
   flowPath: string;
   workflow: WorkflowDocument;
+  origin: WorkspaceOrigin;
+  sourceRelativeFlowPath: string;
 }
 
 /** Data contract describing workflow discovery issue. */
 export interface WorkflowDiscoveryIssue {
+  sourceId?: string;
   directory: string;
   manifestPath?: string;
   flowPath?: string;
@@ -137,6 +145,8 @@ export interface WorkflowDiscoveryIssue {
 export interface DiscoverWorkflowsOptions {
   strict?: boolean;
   onIssue?: (issue: WorkflowDiscoveryIssue) => void;
+  origin?: WorkspaceOrigin;
+  validateDependencies?: boolean;
 }
 
 /** Thrown when workflow package metadata cannot be parsed or validated. */
@@ -597,7 +607,20 @@ export async function discoverWorkflows(
     const flowPath = boundedPath(directory, manifest.flow);
     try {
       const workflow = await loadWorkflow(flowPath, { rootDir });
-      discovered.push({ manifest, directory, flowPath, workflow });
+      discovered.push({
+        manifest,
+        directory,
+        flowPath,
+        workflow,
+        origin: options.origin ?? {
+          sourceId: "application",
+          readonly: false,
+        },
+        sourceRelativeFlowPath: path
+          .relative(rootDir, flowPath)
+          .split(path.sep)
+          .join("/"),
+      });
     } catch (error) {
       if (strict)
         throw new WorkflowManifestError(
@@ -614,7 +637,57 @@ export async function discoverWorkflows(
       });
     }
   }
-  return validateWorkflowDependencies(discovered, options);
+  return options.validateDependencies === false
+    ? discovered
+    : validateWorkflowDependencies(discovered, options);
+}
+
+/** Discovers and merges workflows contributed by prioritized workspace sources. */
+export async function discoverWorkspaceWorkflows(
+  sources: readonly WorkspaceSource[],
+  options: DiscoverWorkflowsOptions = {},
+): Promise<DiscoveredWorkflow[]> {
+  const winners = new Map<
+    string,
+    { source: WorkspaceSource; workflow?: DiscoveredWorkflow }
+  >();
+  for (const source of sources) {
+    const root = path.join(source.path, "workflows");
+    if (!(await exists(root))) continue;
+    const sourceIssues: WorkflowDiscoveryIssue[] = [];
+    const discovered = await discoverWorkflows(root, {
+      ...options,
+      origin: workspaceOrigin(source),
+      validateDependencies: false,
+      onIssue: (issue) => {
+        const enriched = { ...issue, sourceId: source.id };
+        sourceIssues.push(enriched);
+        options.onIssue?.(enriched);
+      },
+    });
+    const claims = [
+      ...discovered.map((workflow) => ({
+        id: workflow.manifest.id,
+        workflow,
+      })),
+      ...sourceIssues
+        .filter((issue) => issue.workflowId)
+        .map((issue) => ({ id: issue.workflowId!, workflow: undefined })),
+    ];
+    for (const claim of claims) {
+      const existing = winners.get(claim.id);
+      if (existing?.source.priority === source.priority)
+        throw new WorkflowManifestError(
+          `Workflow '${claim.id}' is defined by equal-priority sources '${existing.source.id}' and '${source.id}'`,
+        );
+      if (!existing || source.priority > existing.source.priority)
+        winners.set(claim.id, { source, workflow: claim.workflow });
+    }
+  }
+  const active = [...winners.values()]
+    .flatMap((entry) => (entry.workflow ? [entry.workflow] : []))
+    .sort((left, right) => left.manifest.id.localeCompare(right.manifest.id));
+  return validateWorkflowDependencies(active, options);
 }
 
 /** Creates workflow catalog. */
@@ -653,6 +726,7 @@ function validateWorkflowDependencies(
     if (strict) throw new WorkflowManifestError(message);
     invalid.add(entry);
     reportDiscoveryIssue(options, {
+      sourceId: entry.origin.sourceId,
       directory: entry.directory,
       manifestPath: manifestPathFor(entry),
       flowPath: entry.flowPath,
@@ -744,6 +818,7 @@ function validateWorkflowDependencies(
       for (const cycleEntry of cycleEntries) {
         invalid.add(cycleEntry);
         reportDiscoveryIssue(options, {
+          sourceId: cycleEntry.origin.sourceId,
           directory: cycleEntry.directory,
           manifestPath: manifestPathFor(cycleEntry),
           flowPath: cycleEntry.flowPath,

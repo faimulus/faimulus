@@ -9,7 +9,7 @@ Every server response includes `x-request-id`. Search structured server logs for
 - A workflow directory with `flow.yaml` but no valid manifest prevents discovery.
 - Manifest IDs must match directory names; referenced paths stay inside the root.
 - Composable workflow names must be unique and dependencies acyclic.
-- All four files under `WORKSPACE_ROOT/config` must exist, use `version: 1`, and contain their required top-level collection. Empty collections are valid.
+- Every present source configuration file must use `version: 1` and contain its required top-level collection. Missing files contribute no records; empty collections are valid.
 - Configured provider and memory types require matching workspace drivers. Configured models require a `general` role and must reference a named provider.
 - A non-empty `drivers/` dependency setup requires both `drivers/package.json` and `drivers/package-lock.json`; inspect `npm ci` output when dependency installation fails.
 - Integrated channel startup requires a valid encryption key, a sufficiently long shared secret, and loadable driver manifests.

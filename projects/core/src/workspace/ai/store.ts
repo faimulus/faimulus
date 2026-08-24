@@ -1,4 +1,3 @@
-import path from "node:path";
 import Ajv from "ajv";
 import { AiModelCatalog, normalizeAiModelRole } from "../../ai/catalog";
 import { AI_MODEL_ROLES } from "../../ai/contracts";
@@ -9,7 +8,12 @@ import type {
   AiModelRegistryStore,
   RemoteAiModelDefinition,
 } from "./contracts";
-import { loadYaml, type Environment } from "../../utils/yaml";
+import type { Environment } from "../../utils/yaml";
+import {
+  loadWorkspaceCollection,
+  workspaceDocument,
+  type WorkspaceSource,
+} from "../sources";
 
 interface ProviderConfiguration {
   type: string;
@@ -33,22 +37,34 @@ export class WorkspaceAiModelRegistryStore implements AiModelRegistryStore {
 
   /** Performs the load operation for the workspace AI model registry store. */
   static async load(
-    workspaceRoot: string,
+    workspaceSources: readonly WorkspaceSource[],
     providers: AiProviderRegistry,
     environment: Environment = {},
   ): Promise<WorkspaceAiModelRegistryStore> {
-    const configDirectory = path.join(workspaceRoot, "config");
-    const providersFilename = path.join(configDirectory, "providers.yaml");
-    const modelsFilename = path.join(configDirectory, "models.yaml");
-    const [providerDocument, modelDocument] = await Promise.all([
-      loadYaml(providersFilename, environment),
-      loadYaml(modelsFilename, environment),
+    const providersFilename = "providers.yaml";
+    const modelsFilename = "models.yaml";
+    const [providerEntries, modelEntries] = await Promise.all([
+      loadWorkspaceCollection(
+        workspaceSources,
+        providersFilename,
+        "providers",
+        environment,
+      ),
+      loadWorkspaceCollection(
+        workspaceSources,
+        modelsFilename,
+        "models",
+        environment,
+      ),
     ]);
     const providerConfigurations = parseProviders(
-      providerDocument,
+      workspaceDocument("providers", providerEntries),
       providersFilename,
     );
-    const modelConfigurations = parseModels(modelDocument, modelsFilename);
+    const modelConfigurations = parseModels(
+      workspaceDocument("models", modelEntries),
+      modelsFilename,
+    );
     for (const [name, provider] of providerConfigurations) {
       try {
         providers.get(provider.type);
@@ -116,6 +132,7 @@ export class WorkspaceAiModelRegistryStore implements AiModelRegistryStore {
         provider: model.provider,
         providerType: provider.type,
         config: publicModelConfig(model.config, definition.configSchema),
+        origin: modelEntries.get(role)!.origin,
       });
       definitions.push({
         role,

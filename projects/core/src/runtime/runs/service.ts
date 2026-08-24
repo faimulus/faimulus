@@ -30,6 +30,7 @@ import {
 } from "../execution/logging";
 import type { RuntimeLogger } from "../logging";
 import { FaimulusError } from "../../errors";
+import type { DiscoveredWorkflow } from "../../workflow/manifest";
 
 export interface RunEventPublisher {
   broadcast(event: RunEvent): void;
@@ -45,6 +46,11 @@ export interface AsyncRunServiceOptions {
   eventHub: RunEventPublisher;
   execution: WorkflowExecutionService;
   workflowRoot: string;
+  workflowResolver?: (
+    reference: string,
+  ) =>
+    | Pick<DiscoveredWorkflow, "flowPath" | "workflow">
+    | Promise<Pick<DiscoveredWorkflow, "flowPath" | "workflow">>;
   log: RuntimeLogger;
   concurrency: number;
   callbackAllowedHosts: readonly string[];
@@ -157,7 +163,7 @@ export class AsyncRunService {
       {
         asyncRunId: run.id,
         originalRequestId: run.requestId,
-        workflowPath: run.flowPath,
+        workflowReference: run.workflowReference,
         scheduleId: run.scheduleId,
         debug: run.debug,
       },
@@ -477,10 +483,15 @@ export class AsyncRunService {
     // Dispatcher calls this once a queued run is claimed and capacity is held.
     // This method handles lifecycle/event choreography around execution, while
     // WorkflowExecutionService provides the runtime execution options.
-    const flowPath = path.resolve(this.options.workflowRoot, run.flowPath);
-    const workflow = await loadWorkflow(flowPath, {
-      rootDir: this.options.workflowRoot,
-    });
+    const discovered = await this.options.workflowResolver?.(
+      run.workflowReference,
+    );
+    const flowPath =
+      discovered?.flowPath ??
+      path.resolve(this.options.workflowRoot, run.workflowReference);
+    const workflow =
+      discovered?.workflow ??
+      (await loadWorkflow(flowPath, { rootDir: this.options.workflowRoot }));
     const log = this.options.log.child({
       asyncRunId: run.id,
       originalRequestId: run.requestId,

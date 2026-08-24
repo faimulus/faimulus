@@ -8,6 +8,7 @@ import {
   synchronizeReleaseVersion,
   validateReleaseVersion,
 } from "./release-version.mjs";
+import { promoteChangelogFile } from "./changelog.mjs";
 
 const TARGET_CONFIG = {
   "driver-sdk": {
@@ -42,7 +43,7 @@ if (dirty.length > 0) {
 if (target === "application") {
   await releaseApplication(bump);
 } else {
-  releaseDriverSdk(bump);
+  await releaseDriverSdk(bump);
 }
 
 async function releaseApplication(requestedVersion) {
@@ -62,6 +63,12 @@ async function releaseApplication(requestedVersion) {
   const tag = `v${nextVersion}`;
   ensureTagDoesNotExist(tag);
 
+  await promoteChangelogFile(
+    process.cwd(),
+    "application",
+    nextVersion,
+    releaseDate(),
+  );
   await synchronizeReleaseVersion(process.cwd(), nextVersion);
   await validateReleaseVersion(process.cwd(), nextVersion);
   verifyWorkspace();
@@ -72,6 +79,7 @@ async function releaseApplication(requestedVersion) {
     "projects/core/package.json",
     "projects/server/package.json",
     "projects/docs/package.json",
+    "CHANGELOG.md",
   ];
   run("git", ["add", "--", ...versionFiles]);
   run("git", ["commit", "-m", `release: v${nextVersion}`]);
@@ -87,7 +95,7 @@ async function releaseApplication(requestedVersion) {
   console.log(`Created and pushed application release ${tag}.`);
 }
 
-function releaseDriverSdk(requestedVersion) {
+async function releaseDriverSdk(requestedVersion) {
   const { pattern, prefix } = TARGET_CONFIG["driver-sdk"];
   const latest = findLatestTag(pattern);
   const nextVersion = /^\d+\.\d+\.\d+$/.test(requestedVersion)
@@ -96,11 +104,31 @@ function releaseDriverSdk(requestedVersion) {
   const tag = `${prefix}${nextVersion}`;
   ensureTagDoesNotExist(tag);
 
+  const branch = runCapture("git", ["branch", "--show-current"]).trim();
+  if (!branch) fail("Driver SDK releases require a checked-out branch.");
+  await promoteChangelogFile(
+    process.cwd(),
+    "driver-sdk",
+    nextVersion,
+    releaseDate(),
+  );
   verifyWorkspace();
+  run("git", ["add", "--", "projects/driver-sdk/CHANGELOG.md"]);
+  run("git", ["commit", "-m", `release: driver-sdk v${nextVersion}`]);
   run("git", ["tag", "-a", tag, "-m", `release: driver-sdk v${nextVersion}`]);
-  run("git", ["push", "origin", `refs/tags/${tag}`]);
+  run("git", [
+    "push",
+    "--atomic",
+    "origin",
+    `HEAD:${branch}`,
+    `refs/tags/${tag}`,
+  ]);
 
-  console.log(`Created and pushed tag ${tag}.`);
+  console.log(`Created and pushed driver SDK release ${tag}.`);
+}
+
+function releaseDate() {
+  return new Date().toISOString().slice(0, 10);
 }
 
 function verifyWorkspace() {

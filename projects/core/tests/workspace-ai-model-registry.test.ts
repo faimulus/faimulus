@@ -62,6 +62,14 @@ async function temporaryWorkspaceWithConfigs(
   return root;
 }
 
+const source = (sourcePath: string) => ({
+  id: "application",
+  path: sourcePath,
+  priority: 0,
+  readonly: false,
+  writeTarget: true,
+});
+
 describe("workspace AI model registry", () => {
   it("builds named providers once, merges configuration, and exposes safe records", async () => {
     const root = await temporaryWorkspaceWithConfigs(
@@ -87,9 +95,13 @@ models:
 `,
     );
     const providers = new AiProviderRegistry([testProvider]);
-    const store = await WorkspaceAiModelRegistryStore.load(root, providers, {
-      TEST_TOKEN: "secret-token",
-    });
+    const store = await WorkspaceAiModelRegistryStore.load(
+      [source(root)],
+      providers,
+      {
+        TEST_TOKEN: "secret-token",
+      },
+    );
 
     expect(executions).toEqual([
       {
@@ -109,12 +121,14 @@ models:
         provider: "primary",
         providerType: "test",
         config: { model: "test/general", endpoint: "model-endpoint" },
+        origin: { sourceId: "application", readonly: false },
       },
       {
         role: "summary",
         provider: "primary",
         providerType: "test",
         config: { model: "test/summary" },
+        origin: { sourceId: "application", readonly: false },
       },
     ]);
     expect(JSON.stringify(await store.list())).not.toContain("secret-token");
@@ -146,7 +160,7 @@ models:
     );
     await expect(
       WorkspaceAiModelRegistryStore.load(
-        root,
+        [source(root)],
         new AiProviderRegistry([testProvider]),
       ),
     ).rejects.toThrow(message);
@@ -158,7 +172,7 @@ models:
     );
     await expect(
       WorkspaceAiModelRegistryStore.load(
-        root,
+        [source(root)],
         new AiProviderRegistry([testProvider]),
       ),
     ).rejects.toThrow(/\$\.providers: is not supported/);
@@ -181,24 +195,24 @@ models:
       );
       await expect(
         WorkspaceAiModelRegistryStore.load(
-          root,
+          [source(root)],
           new AiProviderRegistry([testProvider]),
         ),
       ).rejects.toThrow(message);
     }
   });
 
-  it("rejects missing providers.yaml", async () => {
+  it("treats a missing providers file as empty and rejects unresolved models", async () => {
     const root = await temporaryWorkspace(
       "version: 1\nmodels:\n  general:\n    provider: primary\n    config:\n      model: x\n",
     );
     await fs.rm(path.join(root, "config", "providers.yaml"));
     await expect(
       WorkspaceAiModelRegistryStore.load(
-        root,
+        [source(root)],
         new AiProviderRegistry([testProvider]),
       ),
-    ).rejects.toThrow(/providers\.yaml/);
+    ).rejects.toThrow(/unknown provider/);
   });
 
   it("keeps the startup snapshot after YAML changes", async () => {
@@ -207,7 +221,10 @@ models:
       "version: 1\nmodels:\n  general:\n    provider: primary\n    config:\n      model: before\n",
     );
     const providers = new AiProviderRegistry([testProvider]);
-    const store = await WorkspaceAiModelRegistryStore.load(root, providers);
+    const store = await WorkspaceAiModelRegistryStore.load(
+      [source(root)],
+      providers,
+    );
     await fs.writeFile(
       path.join(root, "config", "models.yaml"),
       "version: 1\nmodels:\n  general:\n    provider: primary\n    config:\n      model: after\n",

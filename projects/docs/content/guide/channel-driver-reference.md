@@ -178,7 +178,7 @@ Mount the workspace read-only:
 services:
   server:
     environment:
-      WORKSPACE_ROOT: /app/workspace
+      WORKSPACE_SOURCES: '[{"id":"application","path":"/app/workspace","priority":0,"readonly":true}]'
     volumes:
       - type: bind
         source: ./workspace

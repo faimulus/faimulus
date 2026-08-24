@@ -39,7 +39,7 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV HOST=0.0.0.0
 ENV PORT=3000
-ENV WORKSPACE_ROOT=/app/workspace
+ENV WORKSPACE_SOURCES='[{"id":"application","path":"/app/workspace","priority":0,"readonly":true}]'
 
 # Keep runtime node_modules only, while preserving workspace resolution for @faimulus/core.
 COPY --from=prod-deps /app/node_modules ./node_modules

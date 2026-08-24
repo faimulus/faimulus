@@ -1,5 +1,6 @@
 import type { MemoryCatalog } from "../../memory/catalog";
 import type { MemoryKind, MemoryScope } from "@faimulus/driver-sdk";
+import type { WorkspaceOrigin } from "../sources";
 
 /** Persisted representation of memory. */
 export interface MemoryRecord {
@@ -9,6 +10,7 @@ export interface MemoryRecord {
   supportedScopes: readonly MemoryScope[];
   description?: string;
   config: Record<string, unknown>;
+  origin: WorkspaceOrigin;
 }
 
 /** Persistence contract for memory registry. */

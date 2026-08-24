@@ -1,13 +1,31 @@
-import path from "node:path";
 import type { DiscoveredWorkflow } from "./manifest";
 
-/** Returns a portable workflow path relative to the configured workflow root. */
-export function workflowRelativePath(
-  workflowRoot: string,
-  workflow: DiscoveredWorkflow,
-): string {
-  return path
-    .relative(workflowRoot, workflow.flowPath)
-    .split(path.sep)
-    .join("/");
+/** Returns the durable, source-qualified key used by queued workflow runs. */
+export function workflowReferenceKey(workflow: DiscoveredWorkflow): string {
+  return `${encodeURIComponent(workflow.origin.sourceId)}:${encodeURIComponent(workflow.manifest.id)}:${workflow.sourceRelativeFlowPath}`;
+}
+
+export interface ParsedWorkflowReference {
+  sourceId: string;
+  workflowId: string;
+  sourceRelativeFlowPath: string;
+}
+
+/** Parses the durable workflow reference stored with asynchronous runs. */
+export function parseWorkflowReferenceKey(
+  reference: string,
+): ParsedWorkflowReference | undefined {
+  const first = reference.indexOf(":");
+  const second = reference.indexOf(":", first + 1);
+  if (first <= 0 || second <= first + 1 || second === reference.length - 1)
+    return undefined;
+  try {
+    return {
+      sourceId: decodeURIComponent(reference.slice(0, first)),
+      workflowId: decodeURIComponent(reference.slice(first + 1, second)),
+      sourceRelativeFlowPath: reference.slice(second + 1),
+    };
+  } catch {
+    return undefined;
+  }
 }

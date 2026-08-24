@@ -7,7 +7,11 @@ export {
   type ErrorDescriptor,
   type FaimulusErrorCategory,
 } from "./errors";
-export { discoverWorkflows, createWorkflowCatalog } from "./workflow/manifest";
+export {
+  discoverWorkflows,
+  discoverWorkspaceWorkflows,
+  createWorkflowCatalog,
+} from "./workflow/manifest";
 export type {
   DiscoveredWorkflow,
   WebhookJsonInputField,
@@ -117,6 +121,11 @@ export {
 } from "./runtime/execution/service";
 export { loadYaml, type Environment } from "./utils/yaml";
 export {
+  resolveWorkspaceSources,
+  type WorkspaceOrigin,
+  type WorkspaceSource,
+} from "./workspace/sources";
+export {
   envelopeErrorCode,
   envelopeErrorMessage,
   envelopeRoute,
@@ -171,7 +180,11 @@ export {
 } from "./runtime/execution/launch-service";
 export { silentRuntimeLogger, type RuntimeLogger } from "./runtime/logging";
 export type { RuntimeStorage, RuntimeStores } from "./runtime/storage";
-export { workflowRelativePath } from "./workflow/path";
+export {
+  parseWorkflowReferenceKey,
+  workflowReferenceKey,
+  type ParsedWorkflowReference,
+} from "./workflow/path";
 export { runnerRegistryFromEnvironmentValue } from "./runners/configuration";
 export {
   AsyncRunService,

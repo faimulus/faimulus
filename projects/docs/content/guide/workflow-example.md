@@ -90,7 +90,7 @@ permissions:
 
 ### External provider implementation (what to build)
 
-A provider is a trusted workspace driver under `WORKSPACE_ROOT/drivers/provider/<type>` with a manifest and TypeScript entrypoint.
+A provider is a trusted workspace driver under a source's `drivers/provider/<type>` directory with a manifest and TypeScript entrypoint.
 
 `manifest.yaml`:
 

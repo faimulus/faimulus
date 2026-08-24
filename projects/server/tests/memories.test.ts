@@ -100,6 +100,14 @@ function drivers(): MemoryDriverRegistry {
   return new MemoryDriverRegistry([testFileMemoryDriver]);
 }
 
+const source = (sourcePath: string) => ({
+  id: "application",
+  path: sourcePath,
+  priority: 0,
+  readonly: false,
+  writeTarget: true,
+});
+
 describe("workspace memory registry", () => {
   it("serves configured definitions and content without mutation routes", async () => {
     const root = await temporaryWorkspace(`version: 1
@@ -114,7 +122,10 @@ memories:
     await fs.mkdir(path.join(root, "memory"));
     await fs.writeFile(path.join(root, "memory", "document.txt"), "content");
     const app = await buildApp({
-      runtime: { workspaceRoot: root, memoryDriverRegistry: drivers() },
+      runtime: {
+        workspaceSources: [source(root)],
+        memoryDriverRegistry: drivers(),
+      },
     });
 
     expect((await app.inject({ url: "/api/memory/drivers" })).json()).toEqual([
@@ -170,8 +181,13 @@ memories:
     const root = await temporaryWorkspace(
       "version: 1\nmemories:\n  conversation:\n    type: session-file\n    config:\n      token: secret\n",
     );
+    await fs.mkdir(path.join(root, "workflows", "session"));
     await fs.writeFile(
-      path.join(root, "workflows", "session.yaml"),
+      path.join(root, "workflows", "session", "manifest.yaml"),
+      "schemaVersion: 1\nid: session\nname: Session\ndescription: Test\nflow: flow.yaml\n",
+    );
+    await fs.writeFile(
+      path.join(root, "workflows", "session", "flow.yaml"),
       `version: 1
 start: write
 nodes:
@@ -189,14 +205,14 @@ connections: []
     );
     const app = await buildApp({
       runtime: {
-        workspaceRoot: root,
+        workspaceSources: [source(root)],
         memoryDriverRegistry: new MemoryDriverRegistry([definition]),
       },
     });
     const response = await app.inject({
       method: "POST",
       url: "/api/runs",
-      payload: { flowPath: "session.yaml", sessionId: "session-42" },
+      payload: { workflowId: "session", sessionId: "session-42" },
     });
     expect(response.statusCode).toBe(200);
     expect(

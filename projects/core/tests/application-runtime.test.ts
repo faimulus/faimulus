@@ -5,6 +5,14 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createFaimulusApplication } from "../src/application";
 import { InMemoryWorkflowCheckpointStore, SqliteRunStore } from "../src";
 
+const source = (sourcePath: string) => ({
+  id: "application",
+  path: sourcePath,
+  priority: 0,
+  readonly: false,
+  writeTarget: true,
+});
+
 const roots: string[] = [];
 
 async function workspace(): Promise<string> {
@@ -56,7 +64,7 @@ describe("complete core application runtime", () => {
 
     await expect(
       createFaimulusApplication({
-        workspaceRoot: root,
+        workspaceSources: [source(root)],
         runStore: runs,
         configDatabaseFile: ":memory:",
       }),
@@ -70,7 +78,7 @@ describe("complete core application runtime", () => {
     const runs = new SqliteRunStore(":memory:");
     const checkpoints = new InMemoryWorkflowCheckpointStore();
     const app = await createFaimulusApplication({
-      workspaceRoot: root,
+      workspaceSources: [source(root)],
       runStore: runs,
       checkpointStore: checkpoints,
       configDatabaseFile: ":memory:",
@@ -86,7 +94,7 @@ describe("complete core application runtime", () => {
   it("uses the shared launch and async services for direct callers", async () => {
     const root = await workspace();
     const app = await createFaimulusApplication({
-      workspaceRoot: root,
+      workspaceSources: [source(root)],
       runDatabaseFile: ":memory:",
       configDatabaseFile: ":memory:",
       applicationEventStore: {
@@ -110,9 +118,9 @@ describe("complete core application runtime", () => {
     });
     const queued = (await app.workflows.enqueue("echo", {
       value: "queued",
-    })) as { flowPath: string; status: string };
+    })) as { workflowReference: string; status: string };
     expect(queued).toMatchObject({
-      flowPath: "echo/flow.yaml",
+      workflowReference: "application:echo:echo/flow.yaml",
       status: "queued",
     });
     expect(app.scheduler).toBeDefined();

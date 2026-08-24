@@ -2,6 +2,7 @@ import type {
   DiscoveredWorkflow,
   WebhookJsonInputField,
   WorkflowDocument,
+  WorkspaceOrigin,
 } from "@faimulus/core";
 
 /** Data contract describing webhook descriptor. */
@@ -15,6 +16,7 @@ export interface WebhookDescriptor {
   fileFields?: Array<{ name: string; multiple: boolean }>;
   description: string;
   asyncPath: string;
+  origin: WorkspaceOrigin;
 }
 
 /** Data contract describing workflow graph descriptor. */
@@ -114,6 +116,7 @@ function nodeContent(
 /** Builds the operator-facing HTTP descriptor for a discovered webhook. */
 export function webhookDescriptor({
   manifest,
+  origin,
 }: DiscoveredWorkflow): WebhookDescriptor {
   const webhook = manifest.webhook!;
   const endpoint = `/api/webhooks/${manifest.id}`;
@@ -139,6 +142,7 @@ export function webhookDescriptor({
       : {}),
     description: manifest.description,
     asyncPath: webhook.endpoints.async ? `${endpoint}/async` : endpoint,
+    origin,
   };
 }
 

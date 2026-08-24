@@ -6,6 +6,14 @@ import type { RuntimeLogger } from "../src";
 import { createFaimulusApplication } from "../src/application";
 import { ApplicationLifecycle } from "../src/application/lifecycle";
 
+const source = (sourcePath: string) => ({
+  id: "application",
+  path: sourcePath,
+  priority: 0,
+  readonly: false,
+  writeTarget: true,
+});
+
 const roots: string[] = [];
 
 async function application(
@@ -38,7 +46,7 @@ async function application(
     ),
   ]);
   return createFaimulusApplication({
-    workspaceRoot: root,
+    workspaceSources: [source(root)],
     runDataDir: path.join(root, "data"),
     runDatabaseFile: ":memory:",
     configDatabaseFile: ":memory:",

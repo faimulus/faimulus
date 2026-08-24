@@ -13,7 +13,7 @@ import {
 } from "./store";
 import { AsyncRunService } from "../runs/service";
 import type { RuntimeLogger } from "../logging";
-import { workflowRelativePath } from "../../workflow/path";
+import { workflowReferenceKey } from "../../workflow/path";
 
 const UNIT_MS = {
   minutes: 60_000,
@@ -180,7 +180,6 @@ export class ScheduleService {
 
   constructor(
     private readonly options: {
-      workflowRoot: string;
       discoveredWorkflows: readonly DiscoveredWorkflow[];
       store: ScheduleStore;
       runStore: RunStore;
@@ -203,6 +202,7 @@ export class ScheduleService {
         id: workflow.manifest.id,
         name: workflow.manifest.name,
         description: workflow.manifest.description,
+        origin: workflow.origin,
         inputFields: workflow.manifest.schedule?.inputSchema?.fields ?? [],
       }));
   }
@@ -367,7 +367,7 @@ export class ScheduleService {
             continue;
           }
           const run = await this.options.asyncRuns.enqueue({
-            flowPath: workflowRelativePath(this.options.workflowRoot, workflow),
+            workflowReference: workflowReferenceKey(workflow),
             input: schedule.input,
             requestId: `schedule:${schedule.id}:${schedule.nextRunAt}`,
             scheduleId: schedule.id,

@@ -1,4 +1,3 @@
-import path from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import {
   ChannelRuntime,
@@ -9,6 +8,7 @@ import {
   type AsyncRunService,
   type DiscoveredWorkflow,
   type InteractionRequestSettings,
+  workflowReferenceKey,
 } from "@faimulus/core";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type {
@@ -108,7 +108,6 @@ export function registerChannelIntegrationRoutes(
   options: {
     registry: ChannelIntegrationRegistry;
     workflows: readonly DiscoveredWorkflow[];
-    workflowRoot: string;
     asyncRuns: AsyncRunService;
   },
 ): void {
@@ -119,10 +118,11 @@ export function registerChannelIntegrationRoutes(
         return reply
           .status(401)
           .send(errorBody("UNAUTHORIZED", "Channel authentication failed."));
-      return options.workflows.map(({ manifest }) => ({
+      return options.workflows.map(({ manifest, origin }) => ({
         id: manifest.id,
         name: manifest.name,
         description: manifest.description,
+        origin,
       }));
     },
   );
@@ -148,10 +148,7 @@ export function registerChannelIntegrationRoutes(
           .status(404)
           .send(errorBody("WORKFLOW_NOT_FOUND", "Workflow was not found."));
       const run = await options.asyncRuns.enqueueValidated({
-        flowPath: path
-          .relative(options.workflowRoot, workflow.flowPath)
-          .split(path.sep)
-          .join("/"),
+        workflowReference: workflowReferenceKey(workflow),
         input: request.body.input,
         requestId: request.id,
         callbackUrl: integration.callbackUrl,
@@ -321,12 +318,17 @@ export function channelRuntimeErrorBody(error: ChannelRuntimeError) {
 export function publicDriverCatalog(
   drivers: readonly ChannelDriverDefinition[],
 ) {
-  return drivers.map(({ type, displayName, configSchema, actions = [] }) => ({
-    type,
-    displayName,
-    configSchema,
-    actions,
-  }));
+  return drivers.map(
+    ({ type, displayName, configSchema, actions = [], ...definition }) => ({
+      type,
+      displayName,
+      configSchema,
+      actions,
+      ...(definition && "origin" in definition
+        ? { origin: definition.origin }
+        : {}),
+    }),
+  );
 }
 
 function authenticate(

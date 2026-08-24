@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import YAML from "yaml";
+import type { Environment } from "../utils/yaml";
+import { loadWorkspaceCollection, type WorkspaceSource } from "./sources";
 
 export type WorkspaceConfigurationKind =
   "provider" | "model" | "memory" | "toolset";
@@ -19,14 +21,17 @@ const NAME_PATTERN = /^[a-z][a-z0-9_-]{0,62}$/;
 
 /** Atomic CRUD operations for workspace YAML configuration records. */
 export class WorkspaceConfigurationStore {
-  constructor(private readonly workspaceRoot: string) {}
+  constructor(
+    private readonly workspaceSources: readonly WorkspaceSource[],
+    private readonly environment: Environment = {},
+  ) {}
 
   async list(
     kind: WorkspaceConfigurationKind,
   ): Promise<Record<string, unknown>> {
-    const document = await this.document(kind);
-    return structuredClone(
-      (document[files[kind].collection] ?? {}) as Record<string, unknown>,
+    const entries = await this.entries(kind);
+    return Object.fromEntries(
+      [...entries].map(([name, entry]) => [name, structuredClone(entry.value)]),
     );
   }
 
@@ -45,12 +50,13 @@ export class WorkspaceConfigurationStore {
     this.validateName(name);
     if (!value || typeof value !== "object" || Array.isArray(value))
       throw new Error(`${kind} configuration must be a JSON object`);
-    const document = await this.document(kind);
+    const target = this.writeTarget();
+    const document = await this.targetDocument(kind, target);
     const collection = files[kind].collection;
     const records = (document[collection] ?? {}) as Record<string, unknown>;
     records[name] = structuredClone(value);
     document[collection] = records;
-    await this.write(kind, document);
+    await this.write(kind, document, target);
     return structuredClone(value);
   }
 
@@ -58,13 +64,21 @@ export class WorkspaceConfigurationStore {
     kind: WorkspaceConfigurationKind,
     name: string,
   ): Promise<boolean> {
-    const document = await this.document(kind);
+    const entries = await this.entries(kind);
+    const visible = entries.get(name);
+    if (!visible) return false;
+    const target = this.writeTarget();
+    if (visible.source.id !== target.id)
+      throw new Error(
+        `Cannot delete read-only ${kind} configuration '${name}' without a writable override`,
+      );
+    const document = await this.targetDocument(kind, target);
     const collection = files[kind].collection;
     const records = (document[collection] ?? {}) as Record<string, unknown>;
     if (!(name in records)) return false;
     delete records[name];
     document[collection] = records;
-    await this.write(kind, document);
+    await this.write(kind, document, target);
     return true;
   }
 
@@ -75,15 +89,36 @@ export class WorkspaceConfigurationStore {
       );
   }
 
-  private filename(kind: WorkspaceConfigurationKind): string {
-    return path.join(this.workspaceRoot, "config", files[kind].filename);
+  private filename(
+    kind: WorkspaceConfigurationKind,
+    source: WorkspaceSource,
+  ): string {
+    return path.join(source.path, "config", files[kind].filename);
   }
 
-  private async document(
+  private entries(kind: WorkspaceConfigurationKind) {
+    return loadWorkspaceCollection(
+      this.workspaceSources,
+      files[kind].filename,
+      files[kind].collection,
+      this.environment,
+    );
+  }
+
+  private async targetDocument(
     kind: WorkspaceConfigurationKind,
+    source: WorkspaceSource,
   ): Promise<Record<string, unknown>> {
-    const filename = this.filename(kind);
-    const parsed = YAML.parse(await fs.readFile(filename, "utf8")) as unknown;
+    const filename = this.filename(kind, source);
+    let contents: string;
+    try {
+      contents = await fs.readFile(filename, "utf8");
+    } catch (error) {
+      if (isNotFound(error))
+        return { version: 1, [files[kind].collection]: {} };
+      throw error;
+    }
+    const parsed = YAML.parse(contents) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
       throw new Error(`Invalid workspace configuration '${filename}'`);
     return parsed as Record<string, unknown>;
@@ -92,10 +127,30 @@ export class WorkspaceConfigurationStore {
   private async write(
     kind: WorkspaceConfigurationKind,
     document: Record<string, unknown>,
+    source: WorkspaceSource,
   ): Promise<void> {
-    const filename = this.filename(kind);
+    const filename = this.filename(kind, source);
+    await fs.mkdir(path.dirname(filename), { recursive: true });
     const temporary = `${filename}.${process.pid}.${Date.now()}.tmp`;
     await fs.writeFile(temporary, YAML.stringify(document), "utf8");
     await fs.rename(temporary, filename);
   }
+
+  private writeTarget(): WorkspaceSource {
+    const target = this.workspaceSources.find((source) => source.writeTarget);
+    if (!target)
+      throw new Error(
+        "Workspace configuration is read-only: no write target is configured",
+      );
+    return target;
+  }
+}
+
+function isNotFound(error: unknown): boolean {
+  return (
+    !!error &&
+    typeof error === "object" &&
+    "code" in error &&
+    (error as { code?: unknown }).code === "ENOENT"
+  );
 }

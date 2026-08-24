@@ -1,4 +1,3 @@
-import path from "node:path";
 import {
   interactionQuestions,
   toPublicRun,
@@ -6,22 +5,25 @@ import {
   type DiscoveredWorkflow,
   type InteractionRequestRecord,
   type RunStore,
+  workflowReferenceKey,
+  parseWorkflowReferenceKey,
 } from "@faimulus/core";
 import type { FastifyInstance } from "fastify";
 
 function descriptor(
   item: InteractionRequestRecord,
-  workflowRoot: string,
   workflows: readonly DiscoveredWorkflow[],
 ) {
-  const flowPath = path.resolve(workflowRoot, item.run.flowPath);
   const workflow = workflows.find(
-    (candidate) => path.resolve(candidate.flowPath) === flowPath,
+    (candidate) =>
+      workflowReferenceKey(candidate) === item.run.workflowReference,
   );
   return {
     requestId: item.continuationId,
     runId: item.run.id,
-    workflowId: workflow?.manifest.id,
+    workflowId:
+      workflow?.manifest.id ??
+      parseWorkflowReferenceKey(item.run.workflowReference)?.workflowId,
     scheduleId: item.run.scheduleId,
     questions: interactionQuestions(item.checkpoint.request),
     private: item.private,
@@ -34,7 +36,6 @@ function descriptor(
 export function registerInteractionRequestRoutes(
   app: FastifyInstance,
   dependencies: {
-    workflowRoot: string;
     workflows: readonly DiscoveredWorkflow[];
     runStore: RunStore;
     asyncRuns: AsyncRunService;
@@ -48,7 +49,7 @@ export function registerInteractionRequestRoutes(
           !broadcastedOnly || item.broadcasted,
       )
       .map((item: InteractionRequestRecord) =>
-        descriptor(item, dependencies.workflowRoot, dependencies.workflows),
+        descriptor(item, dependencies.workflows),
       );
 
   app.get<{
@@ -78,9 +79,7 @@ export function registerInteractionRequestRoutes(
         (candidate: InteractionRequestRecord) =>
           candidate.continuationId === request.params.id,
       );
-      const item =
-        record &&
-        descriptor(record, dependencies.workflowRoot, dependencies.workflows);
+      const item = record && descriptor(record, dependencies.workflows);
       return (
         item ??
         reply.status(404).send({

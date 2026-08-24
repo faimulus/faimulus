@@ -1,0 +1,42 @@
+# Changelog
+
+All notable changes to `@faimulus/driver-sdk` are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.3] - 2026-08-07
+
+### Added
+
+- Added package keywords to improve npm discoverability.
+
+### Changed
+
+- Expanded workflow snapshot and comparison contracts used by workspace drivers.
+
+## [0.1.2] - 2026-08-07
+
+### Added
+
+- Added ecosystem links and richer provider tool-call message contracts.
+- Adopted the Apache License 2.0 for the package.
+
+## [0.1.1] - 2026-08-06
+
+### Added
+
+- Added the package README and expanded npm package metadata.
+
+## [0.1.0] - 2026-08-05
+
+### Added
+
+- Published the initial workspace-driver SDK with versioned provider, memory, and channel contracts.
+
+[Unreleased]: https://github.com/faimulus/faimulus/compare/driver-sdk-v0.1.3...HEAD
+[0.1.3]: https://github.com/faimulus/faimulus/compare/driver-sdk-v0.1.2...driver-sdk-v0.1.3
+[0.1.2]: https://github.com/faimulus/faimulus/compare/driver-sdk-v0.1.1...driver-sdk-v0.1.2
+[0.1.1]: https://github.com/faimulus/faimulus/compare/driver-sdk-v0.1.0...driver-sdk-v0.1.1
+[0.1.0]: https://github.com/faimulus/faimulus/releases/tag/driver-sdk-v0.1.0

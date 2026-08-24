@@ -282,7 +282,7 @@ export class AsyncDispatcher {
         const run = await this.options.store.claimNext();
         if (!run) break;
         this.log.debug(
-          { asyncRunId: run.id, workflowPath: run.flowPath },
+          { asyncRunId: run.id, workflowReference: run.workflowReference },
           "async run claimed",
         );
         // A workflow may temporarily release its slot while suspended on an

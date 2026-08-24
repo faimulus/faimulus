@@ -88,7 +88,7 @@ connections: []
     const response = await app.inject({
       method: "POST",
       url: "/api/runs",
-      payload: { flowPath: "flow.yaml" },
+      payload: { workflowId: "flow" },
     });
 
     expect(response.statusCode).toBe(503);
@@ -121,7 +121,7 @@ connections: []
     const response = await app.inject({
       method: "POST",
       url: "/api/runs",
-      payload: { flowPath: "flow.yaml" },
+      payload: { workflowId: "flow" },
     });
 
     expect(response.statusCode).toBe(200);
@@ -140,7 +140,7 @@ connections: []
     const productionResponse = await app.inject({
       method: "POST",
       url: "/api/runs",
-      payload: { flowPath: "flow.yaml" },
+      payload: { workflowId: "flow" },
     });
     expect(productionResponse.body).not.toContain("secret failure");
     expect(
@@ -179,7 +179,7 @@ connections: []
     const response = await app.inject({
       method: "POST",
       url: "/api/runs",
-      payload: { flowPath: "flow.yaml", input: { value: "hello" } },
+      payload: { workflowId: "flow", input: { value: "hello" } },
     });
 
     expect(response.statusCode).toBe(200);
@@ -205,7 +205,7 @@ connections: []
     const response = await app.inject({
       method: "POST",
       url: "/api/runs",
-      payload: { flowPath: "flow.yaml" },
+      payload: { workflowId: "flow" },
     });
 
     expect(response.statusCode).toBe(503);
@@ -227,17 +227,17 @@ connections: []
     const defaultResponse = await app.inject({
       method: "POST",
       url: "/api/runs",
-      payload: { flowPath: "flow.yaml" },
+      payload: { workflowId: "flow" },
     });
     const arrayResponse = await app.inject({
       method: "POST",
       url: "/api/runs",
-      payload: { flowPath: "flow.yaml", input: [1, "two"] },
+      payload: { workflowId: "flow", input: [1, "two"] },
     });
     const nullResponse = await app.inject({
       method: "POST",
       url: "/api/runs",
-      payload: { flowPath: "flow.yaml", input: null },
+      payload: { workflowId: "flow", input: null },
     });
 
     expect(defaultResponse.statusCode).toBe(200);
@@ -262,7 +262,7 @@ connections: []
     const response = await app.inject({
       method: "POST",
       url: "/api/runs",
-      payload: { flowPath: "flow.yaml", input: { value: "hello" } },
+      payload: { workflowId: "flow", input: { value: "hello" } },
     });
 
     expect(response.statusCode).toBe(200);
@@ -307,7 +307,7 @@ connections: []
       method: "POST",
       url: "/api/runs?token=query-secret-value",
       payload: {
-        flowPath: "flow.yaml",
+        workflowId: "flow",
         input: { password: "payload-secret-value" },
       },
     });
@@ -343,7 +343,7 @@ connections: []
     const extraField = await app.inject({
       method: "POST",
       url: "/api/runs",
-      payload: { flowPath: "flow.yaml", extra: true },
+      payload: { workflowId: "flow", extra: true },
     });
 
     for (const response of [malformed, missingPath, extraField]) {
@@ -359,58 +359,28 @@ connections: []
     await app.close();
   });
 
-  it("rejects absolute paths, traversal, symlink escapes, and out-of-root inline files", async () => {
+  it("treats path-shaped input as an unknown workflow id", async () => {
     const root = await makeRoot();
-    const outside = await makeRoot();
-    await writeFlow(outside, echoFlow);
-    await fs.writeFile(
-      path.join(outside, "script.ts"),
-      "export async function main() { return 1; }",
-      "utf8",
-    );
-    await fs.symlink(outside, path.join(root, "linked"), "junction");
-    await writeFlow(
-      root,
-      `start: escaped
-nodes:
-  - id: escaped
-    type: script
-    script:
-      source:
-        inline: ../${path.basename(outside)}/script.ts
-connections: []
-`,
-      "inline.yaml",
-    );
+    await writeFlow(root, echoFlow);
     const app = await buildApp({ workflowRoot: root });
-    const paths = [
-      path.join(outside, "flow.yaml"),
-      `../${path.basename(outside)}/flow.yaml`,
-      "linked/flow.yaml",
-      "inline.yaml",
-    ];
+    const paths = ["C:/outside/flow.yaml", "../outside/flow.yaml"];
 
-    for (const flowPath of paths) {
+    for (const workflowId of paths) {
       const response = await app.inject({
         method: "POST",
         url: "/api/runs",
-        payload: { flowPath },
+        payload: { workflowId },
       });
-      expect(response.statusCode).toBe(403);
-      expect(response.json()).toEqual({
-        error: {
-          code: "FLOW_PATH_OUTSIDE_ROOT",
-          message: "Workflow path is outside the configured root.",
-          requestId: expect.any(String),
-        },
+      expect(response.statusCode).toBe(404);
+      expect(response.json()).toMatchObject({
+        error: { code: "WORKFLOW_NOT_FOUND" },
       });
     }
     await app.close();
   });
 
-  it("sanitizes missing, invalid, and malformed workflow load failures", async () => {
+  it("returns not-found for an undiscovered workflow id", async () => {
     const root = await makeRoot();
-    await writeFlow(root, "value: [", "invalid.yaml");
     await writeFlow(
       root,
       echoFlow.replace("expr: flow.input", "expr: nodes['missing'].output"),
@@ -418,27 +388,20 @@ connections: []
     );
     const app = await buildApp({ workflowRoot: root });
 
-    for (const flowPath of ["missing.yaml", "invalid.yaml"]) {
-      const response = await app.inject({
-        method: "POST",
-        url: "/api/runs",
-        payload: { flowPath },
-      });
-      expect(response.statusCode).toBe(422);
-      expect(response.json()).toMatchObject({
-        error: {
-          code: "WORKFLOW_FAILED",
-          message: "Workflow could not be loaded or executed.",
-          requestId: expect.any(String),
-          details: { cause: expect.any(String) },
-        },
-      });
-    }
+    const missing = await app.inject({
+      method: "POST",
+      url: "/api/runs",
+      payload: { workflowId: "missing" },
+    });
+    expect(missing.statusCode).toBe(404);
+    expect(missing.json()).toMatchObject({
+      error: { code: "WORKFLOW_NOT_FOUND" },
+    });
 
     const transformResponse = await app.inject({
       method: "POST",
       url: "/api/runs",
-      payload: { flowPath: "transform.yaml" },
+      payload: { workflowId: "transform" },
     });
     expect(transformResponse.statusCode).toBe(200);
     expect(transformResponse.json()).toMatchObject({

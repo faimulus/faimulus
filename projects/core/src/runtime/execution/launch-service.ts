@@ -2,7 +2,7 @@ import type { LaunchAuthorization } from "../../permissions/contracts";
 import type { DiscoveredWorkflow } from "../../workflow/manifest";
 import type { InteractionRequestSettings } from "../../workflow/contracts";
 import { FaimulusError, normalizeError } from "../../errors";
-import { workflowRelativePath } from "../../workflow/path";
+import { workflowReferenceKey } from "../../workflow/path";
 import type { AsyncRunService } from "../runs/service";
 import type { RuntimeLogger } from "../logging";
 import { logWorkflowFinish, logWorkflowStart } from "./logging";
@@ -35,7 +35,6 @@ export class WorkflowLaunchService {
 
   constructor(
     readonly workflows: readonly DiscoveredWorkflow[],
-    private readonly workflowRoot: string,
     private readonly execution: WorkflowExecutionService,
     private readonly asyncRuns: AsyncRunService,
     private readonly logger: RuntimeLogger,
@@ -93,7 +92,7 @@ export class WorkflowLaunchService {
   enqueue(workflowId: string, input: unknown, options: WorkflowEnqueueOptions) {
     const workflow = this.get(workflowId);
     return this.asyncRuns.enqueue({
-      flowPath: workflowRelativePath(this.workflowRoot, workflow),
+      workflowReference: workflowReferenceKey(workflow),
       input,
       ...options,
       permissions: workflow.manifest.permissions?.tools ?? [],

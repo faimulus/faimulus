@@ -19,6 +19,7 @@ import type {
 import { build, type Plugin } from "esbuild";
 import ts from "typescript";
 import { parse as parseYaml } from "yaml";
+import type { WorkspaceOrigin } from "../workspace/sources";
 
 const MANIFEST = "manifest.yaml";
 const KINDS = ["memory", "provider", "channel"] as const;
@@ -28,6 +29,7 @@ const NODE_MODULES = new Set(
 );
 
 export interface WorkspaceDriverIssue {
+  sourceId?: string;
   kind: DriverKind;
   driverName: string;
   type?: string;
@@ -37,9 +39,9 @@ export interface WorkspaceDriverIssue {
 }
 
 export interface LoadedWorkspaceDrivers {
-  providers: readonly AiProviderDefinition[];
-  memories: readonly MemoryDriverDefinition[];
-  channels: readonly ChannelDriverDefinition[];
+  providers: readonly (AiProviderDefinition & { origin: WorkspaceOrigin })[];
+  memories: readonly (MemoryDriverDefinition & { origin: WorkspaceOrigin })[];
+  channels: readonly (ChannelDriverDefinition & { origin: WorkspaceOrigin })[];
   issues: readonly WorkspaceDriverIssue[];
 }
 
@@ -58,6 +60,45 @@ export interface LoadWorkspaceDriversOptions {
   runDataDir: string;
   dependencyRoot?: string;
   onIssue?: (issue: WorkspaceDriverIssue) => void;
+  origin?: WorkspaceOrigin;
+  acceptDriver?: (kind: DriverKind, type: string) => boolean;
+}
+
+/** Reads valid driver manifests without compiling or loading their packages. */
+export async function discoverWorkspaceDriverClaims(
+  workspaceRoot: string,
+): Promise<Array<{ kind: DriverKind; type: string }>> {
+  const claims: Array<{ kind: DriverKind; type: string }> = [];
+  const driversRoot = path.join(workspaceRoot, "drivers");
+  for (const kind of KINDS) {
+    const kindDirectory = path.join(driversRoot, kind);
+    let entries;
+    try {
+      entries = await fs.readdir(kindDirectory, { withFileTypes: true });
+    } catch (error) {
+      if (isNotFound(error)) continue;
+      throw error;
+    }
+    for (const entry of entries.filter((candidate) =>
+      candidate.isDirectory(),
+    )) {
+      try {
+        const manifest = parseManifest(
+          parseYaml(
+            await fs.readFile(
+              path.join(kindDirectory, entry.name, MANIFEST),
+              "utf8",
+            ),
+          ),
+          kind,
+        );
+        claims.push({ kind, type: manifest.type });
+      } catch {
+        // The full loader reports malformed manifests with source context.
+      }
+    }
+  }
+  return claims;
 }
 
 /** Discovers, validates, compiles, and loads trusted workspace TypeScript drivers. */
@@ -70,19 +111,27 @@ export async function loadWorkspaceDrivers(
     driversRoot,
     options.dependencyRoot,
     (value) => report(value, issues, options.onIssue),
+    options.acceptDriver,
   );
   if (!packages.length)
     return { providers: [], memories: [], channels: [], issues };
 
-  const outputParent = path.join(options.runDataDir, ".compiled-drivers");
+  const outputParent = path.join(
+    options.runDataDir,
+    ".compiled-drivers",
+    options.origin?.sourceId ?? "application",
+  );
   await fs.rm(outputParent, { recursive: true, force: true });
   await fs.mkdir(outputParent, { recursive: true });
   const outputRoot = await fs.mkdtemp(path.join(outputParent, "startup-"));
   await linkDependencyTree(outputRoot, options.dependencyRoot);
 
-  const providers: AiProviderDefinition[] = [];
-  const memories: MemoryDriverDefinition[] = [];
-  const channels: ChannelDriverDefinition[] = [];
+  const providers: Array<AiProviderDefinition & { origin: WorkspaceOrigin }> =
+    [];
+  const memories: Array<MemoryDriverDefinition & { origin: WorkspaceOrigin }> =
+    [];
+  const channels: Array<ChannelDriverDefinition & { origin: WorkspaceOrigin }> =
+    [];
   const types = new Set<string>();
 
   for (const driverPackage of packages) {
@@ -127,13 +176,19 @@ export async function loadWorkspaceDrivers(
       const exported = await importDefault(outputFile);
       switch (driverPackage.manifest.kind) {
         case "provider":
-          providers.push(parseProvider(exported, driverPackage));
+          providers.push(
+            withOrigin(parseProvider(exported, driverPackage), options.origin),
+          );
           break;
         case "memory":
-          memories.push(parseMemory(exported, driverPackage));
+          memories.push(
+            withOrigin(parseMemory(exported, driverPackage), options.origin),
+          );
           break;
         case "channel":
-          channels.push(parseChannel(exported, driverPackage));
+          channels.push(
+            withOrigin(parseChannel(exported, driverPackage), options.origin),
+          );
           break;
       }
     } catch (error) {
@@ -147,10 +202,20 @@ export async function loadWorkspaceDrivers(
   return { providers, memories, channels, issues };
 }
 
+function withOrigin<T extends object>(
+  value: T,
+  origin: WorkspaceOrigin | undefined,
+): T & { origin: WorkspaceOrigin } {
+  return Object.assign(value, {
+    origin: origin ?? { sourceId: "application", readonly: false },
+  });
+}
+
 async function discoverPackages(
   driversRoot: string,
   dependencyRoot: string | undefined,
   onIssue: LoadWorkspaceDriversOptions["onIssue"],
+  acceptDriver: LoadWorkspaceDriversOptions["acceptDriver"],
 ): Promise<DriverPackage[]> {
   const packages: DriverPackage[] = [];
   for (const kind of KINDS) {
@@ -172,6 +237,8 @@ async function discoverPackages(
           parseYaml(await fs.readFile(manifestPath, "utf8")),
           kind,
         );
+        if (acceptDriver && !acceptDriver(manifest.kind, manifest.type))
+          continue;
         const entrypointPath = await resolveEntrypoint(
           driverDirectory,
           manifest.entrypoint,

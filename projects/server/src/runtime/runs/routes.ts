@@ -1,11 +1,9 @@
-import path from "node:path";
 import {
   actionableWorkflowError,
   FaimulusError,
   AsyncRunService,
   DEFAULT_INTERACTION_REQUEST_SETTINGS,
   InteractionRequestRecord,
-  loadWorkflow,
   logWorkflowFinish,
   logWorkflowStart,
   RunStore,
@@ -18,6 +16,7 @@ import {
   type AuthorizationStore,
   type DiscoveredWorkflow,
   type InteractionRequestSettings,
+  workflowReferenceKey,
 } from "@faimulus/core";
 import type { FastifyInstance } from "fastify";
 import { errorBody } from "../../http/errors";
@@ -25,7 +24,7 @@ import { trustedProxyPrincipal } from "../authorization/http";
 import { LaunchAuthorizationTokens } from "../authorization/tokens";
 
 interface RunRequestBody {
-  flowPath: string;
+  workflowId: string;
   input?: unknown;
   authorizationToken?: string;
   sessionId?: string;
@@ -40,9 +39,9 @@ interface AsyncRunRequestBody extends RunRequestBody {
 const runRequestSchema = {
   type: "object",
   additionalProperties: false,
-  required: ["flowPath"],
+  required: ["workflowId"],
   properties: {
-    flowPath: { type: "string", minLength: 1 },
+    workflowId: { type: "string", minLength: 1 },
     input: {},
     authorizationToken: { type: "string", minLength: 1 },
     sessionId: { type: "string", minLength: 1, maxLength: 200 },
@@ -69,7 +68,6 @@ const asyncRunRequestSchema = {
 
 /** Data contract describing run route dependencies. */
 export interface RunRouteDependencies {
-  workflowRoot: string;
   store: RunStore;
   asyncRuns: AsyncRunService;
   execution: WorkflowExecutionService;
@@ -84,13 +82,7 @@ export function registerRunRoutes(
   app: FastifyInstance,
   dependencies: RunRouteDependencies,
 ): void {
-  const { workflowRoot, store, asyncRuns, execution } = dependencies;
-  const byPath = new Map(
-    dependencies.workflows.map((workflow) => [
-      path.relative(workflowRoot, workflow.flowPath).split(path.sep).join("/"),
-      workflow,
-    ]),
-  );
+  const { store, asyncRuns, execution } = dependencies;
 
   app.get<{ Params: { id: string } }>(
     "/api/workflows/:id/authorization/preview",
@@ -245,28 +237,20 @@ export function registerRunRoutes(
     "/api/runs/async",
     { schema: { body: asyncRunRequestSchema } },
     async (request, reply) => {
-      if (path.isAbsolute(request.body.flowPath))
-        return reply
-          .status(403)
-          .send(
-            errorBody(
-              "FLOW_PATH_OUTSIDE_ROOT",
-              "Workflow path is outside the configured root.",
-            ),
-          );
       const callbackUrl = await asyncRuns.checkedCallback(
         request.body.callbackUrl,
       );
       try {
-        await loadWorkflow(path.resolve(workflowRoot, request.body.flowPath), {
-          rootDir: workflowRoot,
-        });
-        const discovered = byPath.get(
-          request.body.flowPath.replace(/\\/g, "/"),
+        const discovered = dependencies.workflows.find(
+          (workflow) => workflow.manifest.id === request.body.workflowId,
         );
-        const permissions = discovered?.manifest.permissions?.tools ?? [];
+        if (!discovered)
+          return reply
+            .status(404)
+            .send(errorBody("WORKFLOW_NOT_FOUND", "Workflow was not found."));
+        const permissions = discovered.manifest.permissions?.tools ?? [];
         const run = await asyncRuns.enqueueValidated({
-          flowPath: request.body.flowPath,
+          workflowReference: workflowReferenceKey(discovered),
           input: request.body.input ?? {},
           callbackUrl,
           requestId: request.id,
@@ -277,7 +261,7 @@ export function registerRunRoutes(
           permissions,
           authorization: manualAuthorization(
             request,
-            discovered?.manifest.id ?? request.body.flowPath,
+            discovered.manifest.id,
             permissions,
             request.body.authorizationToken,
           ),
@@ -357,41 +341,24 @@ export function registerRunRoutes(
     "/api/runs",
     { schema: { body: runRequestSchema } },
     async (request, reply) => {
-      if (path.isAbsolute(request.body.flowPath)) {
-        request.log.warn(
-          {
-            flowPath: request.body.flowPath,
-            errorCode: "FLOW_PATH_OUTSIDE_ROOT",
-          },
-          "workflow request rejected: absolute path",
-        );
-        return reply
-          .status(403)
-          .send(
-            errorBody(
-              "FLOW_PATH_OUTSIDE_ROOT",
-              "Workflow path is outside the configured root.",
-            ),
-          );
-      }
       try {
-        const flowPath = path.resolve(workflowRoot, request.body.flowPath);
-        const workflow = await loadWorkflow(flowPath, {
-          rootDir: workflowRoot,
-        });
-        const discovered = byPath.get(
-          request.body.flowPath.replace(/\\/g, "/"),
+        const discovered = dependencies.workflows.find(
+          (workflow) => workflow.manifest.id === request.body.workflowId,
         );
-        const permissions = discovered?.manifest.permissions?.tools ?? [];
-        logWorkflowStart(request.log, flowPath, workflow);
+        if (!discovered)
+          return reply
+            .status(404)
+            .send(errorBody("WORKFLOW_NOT_FOUND", "Workflow was not found."));
+        const permissions = discovered.manifest.permissions?.tools ?? [];
+        logWorkflowStart(request.log, discovered.flowPath, discovered.workflow);
         const result = await execution.run(
-          workflow,
+          discovered.workflow,
           request.body.input === undefined ? {} : request.body.input,
           request.log,
           permissions,
           manualAuthorization(
             request,
-            discovered?.manifest.id ?? request.body.flowPath,
+            discovered.manifest.id,
             permissions,
             request.body.authorizationToken,
           ),
@@ -399,7 +366,7 @@ export function registerRunRoutes(
           undefined,
           request.body.sessionId,
         );
-        logWorkflowFinish(request.log, flowPath, result);
+        logWorkflowFinish(request.log, discovered.flowPath, result);
         return toPublicWorkflowResult(result, {
           includeDiagnostics: process.env.NODE_ENV !== "production",
         });

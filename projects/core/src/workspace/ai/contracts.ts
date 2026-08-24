@@ -1,5 +1,6 @@
 import type { AiModelCatalog } from "../../ai/catalog";
 import type { AiProviderRegistry } from "../../ai/provider";
+import type { WorkspaceOrigin } from "../sources";
 
 /** Persisted representation of AI model. */
 export interface AiModelRecord {
@@ -7,6 +8,7 @@ export interface AiModelRecord {
   provider: string;
   providerType: string;
   config: Record<string, unknown>;
+  origin: WorkspaceOrigin;
 }
 
 /** Runtime definition of remote AI model. */

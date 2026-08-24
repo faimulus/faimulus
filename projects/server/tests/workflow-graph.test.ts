@@ -85,10 +85,9 @@ describe("GET /api/webhooks/:id/workflow", () => {
     });
   });
 
-  it("fails startup when workflows cannot be discovered", async () => {
-    await expect(
-      buildApp({ workflowRoot: path.resolve("missing-workflows") }),
-    ).rejects.toThrow("could not be read");
+  it("treats a missing workflows directory as an empty partial source", async () => {
+    app = await buildApp({ workflowRoot: path.resolve("missing-workflows") });
+    expect((await app.inject({ url: "/api/webhooks" })).json()).toEqual([]);
   });
 
   it("skips workflows with no manifest in lenient mode", async () => {

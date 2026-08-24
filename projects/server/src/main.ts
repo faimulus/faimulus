@@ -1,6 +1,5 @@
 import { buildApp } from "./build-app";
 import type { FastifyInstance } from "fastify";
-import path from "node:path";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 3000;
@@ -29,9 +28,6 @@ async function main(): Promise<void> {
     app = await buildApp();
     const host = process.env.HOST ?? DEFAULT_HOST;
     const port = readPort(process.env.PORT);
-    const workspaceRoot = path.resolve(
-      process.env.WORKSPACE_ROOT ?? process.cwd(),
-    );
 
     const shutdown = async (signal: "SIGINT" | "SIGTERM"): Promise<void> => {
       if (app) {
@@ -54,7 +50,7 @@ async function main(): Promise<void> {
       {
         host,
         port,
-        workspaceRoot,
+        workspaceSourcesConfigured: process.env.WORKSPACE_SOURCES !== undefined,
         logLevel: resolvedLogLevel(),
       },
       "server listening",

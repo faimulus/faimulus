@@ -8,11 +8,14 @@ export function registerAiModelRoutes(
   store: AiModelRegistryStore,
 ): void {
   app.get("/api/ai/providers", async () =>
-    providers.values().map(({ type, displayName, configSchema }) => ({
-      type,
-      displayName,
-      configSchema,
-    })),
+    providers
+      .values()
+      .map(({ type, displayName, configSchema, ...definition }) => ({
+        type,
+        displayName,
+        configSchema,
+        ...("origin" in definition ? { origin: definition.origin } : {}),
+      })),
   );
   app.get("/api/ai/models", async () => store.list());
 }

@@ -102,7 +102,7 @@ See the [workflow example](https://faimulus.github.io/faimulus/guide/workflow-ex
 | [`faimulus/server`](https://hub.docker.com/r/faimulus/server)                | Published Fastify HTTP/WebSocket server and control-plane API image.                                  |
 | [`@faimulus/docs`](https://faimulus.github.io/faimulus/)                     | Searchable documentation website and static image.                                                    |
 
-Build outputs are written below `dist/projects/` or the ignored VitePress output directory. See [RELEASE.md](RELEASE.md) for tag-driven npm and container releases.
+Build outputs are written below `dist/projects/` or the ignored VitePress output directory. See the application [changelog](CHANGELOG.md) for notable changes and [RELEASE.md](RELEASE.md) for tag-driven npm and container releases. The independently released driver SDK has its own [changelog](projects/driver-sdk/CHANGELOG.md).
 
 ## Development
 
@@ -129,7 +129,7 @@ Run the documentation site locally:
 npm run dev:docs
 ```
 
-Workflow packages are discovered from `WORKSPACE_ROOT/workflows` during server startup. Discovery is strict by default, so invalid packages or drivers stop startup. Set `WORKSPACE_DISCOVERY_MODE=degraded` to start with healthy packages while exposing skipped items through `/ready`.
+Workflow packages are discovered from every configured `WORKSPACE_SOURCES` directory during server startup. Higher-priority definitions override lower-priority definitions with the same ID. Discovery is strict by default, so invalid packages or drivers stop startup. Set `WORKSPACE_DISCOVERY_MODE=degraded` to start with healthy packages while exposing skipped items through `/ready`.
 
 ## Security
 

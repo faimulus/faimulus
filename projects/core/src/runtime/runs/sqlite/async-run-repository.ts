@@ -65,7 +65,7 @@ export class SqliteAsyncRunRepository {
       )
       .run(
         id,
-        values.flowPath,
+        values.workflowReference,
         JSON.stringify(values.input),
         values.requestId,
         now,
@@ -122,15 +122,17 @@ export class SqliteAsyncRunRepository {
     return rows.map((row) => this.fromRow(row));
   }
 
-  /** Finds an entry in the SQLite async run repository by active by flow path. */
-  async findActiveByFlowPath(flowPath: string): Promise<AsyncRunRecord[]> {
+  /** Finds active runs for a durable workflow reference. */
+  async findActiveByWorkflowReference(
+    workflowReference: string,
+  ): Promise<AsyncRunRecord[]> {
     const rows = this.db
       .prepare(
         `SELECT * FROM async_runs WHERE flow_path = ?
         AND status IN ('queued','running','paused','suspended')
         ORDER BY created_at DESC, id DESC`,
       )
-      .all(flowPath) as unknown as RunRow[];
+      .all(workflowReference) as unknown as RunRow[];
     return rows.map((row) => this.fromRow(row));
   }
 
@@ -447,7 +449,7 @@ export class SqliteAsyncRunRepository {
   private fromRow(row: RunRow): AsyncRunRecord {
     return {
       id: row.id,
-      flowPath: row.flow_path,
+      workflowReference: row.flow_path,
       input: JSON.parse(row.input_json),
       status: row.status,
       requestId: row.request_id,

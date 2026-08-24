@@ -8,7 +8,7 @@ Workflows select semantic roles such as `summarization`, not vendor model IDs. M
 2. `general` fallback when no exact match exists,
 3. validation failure when no matching role and no `general` model exists.
 
-`ai-router` always requests `router`, which still falls back to `general` when `router` is not configured. Configure named providers in `config/providers.yaml` and built-in or custom role assignments in `config/models.yaml` under `WORKSPACE_ROOT`. The Models page displays the effective startup configuration without editing it.
+`ai-router` always requests `router`, which still falls back to `general` when `router` is not configured. Configure named providers in `config/providers.yaml` and built-in or custom role assignments in `config/models.yaml` under a configured workspace source. The Models page displays the effective layered startup configuration without editing it.
 
 Treat this as a design principle, not only a convenience feature. Keep workflow manifests focused on intent and behavior, and keep vendor/model selection in deployment configuration.
 
@@ -35,7 +35,7 @@ permissions:
 
 Tool names are `<toolset>/<tool>`. Only declared, non-denied tools enter the workflow context. Host policy defaults unclassified tools to `ask`; `always-ask` can tighten it. Matching host-issued grants can satisfy ask-level policy, otherwise approval becomes an interaction request. See [Tool permissions](../operations/tool-permissions) for launch and delegation rules.
 
-The server loads streamable HTTP MCP definitions from `config/toolsets.yaml` under `WORKSPACE_ROOT`. The Toolsets page displays the effective startup configuration without editing it. Core also supports programmatic HTTP and stdio MCP catalogs. For HTTP MCP, authorization is typically injected from an environment variable named by the toolset record so bearer tokens are never stored in workflow manifests. Treat every MCP server as privileged code with the authority of its configured credentials.
+The server loads streamable HTTP MCP definitions from each source's `config/toolsets.yaml`. The Toolsets page displays the effective startup configuration without editing it. Core also supports programmatic HTTP and stdio MCP catalogs. For HTTP MCP, authorization is typically injected from an environment variable named by the toolset record so bearer tokens are never stored in workflow manifests. Treat every MCP server as privileged code with the authority of its configured credentials.
 
 ## Composable workflows
 
