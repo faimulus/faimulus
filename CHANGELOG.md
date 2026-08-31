@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-08-31
+
 ### Added
 
 - Added prioritized, layered workspace sources with per-definition provenance and optional read-only deployments.
@@ -72,7 +74,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Published the initial coordinated Faimulus core, server, and documentation release.
 - Added tag-driven application and driver SDK release tooling.
 
-[Unreleased]: https://github.com/faimulus/faimulus/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/faimulus/faimulus/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/faimulus/faimulus/compare/v0.1.6...v0.2.0
 [0.1.6]: https://github.com/faimulus/faimulus/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/faimulus/faimulus/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/faimulus/faimulus/compare/v0.1.3...v0.1.4
