@@ -172,6 +172,7 @@ function collectWorkflowInputFields(workflow: WorkflowDocument): string[] {
 
 function inputField(
   field: WebhookJsonInputField,
+  environment: Record<string, string | undefined>,
 ): WorkflowGraphDescriptor["request"]["inputFields"][number] {
   return {
     name: field.name,
@@ -182,7 +183,11 @@ function inputField(
       : {}),
     type: field.type ?? "text",
     required: field.required === true,
-    ...(field.default !== undefined ? { defaultValue: field.default } : {}),
+    ...(field.defaultFromEnv && environment[field.defaultFromEnv] !== undefined
+      ? { defaultValue: environment[field.defaultFromEnv] }
+      : field.default !== undefined
+        ? { defaultValue: field.default }
+        : {}),
     ...(field.options ? { options: field.options } : {}),
   };
 }
@@ -192,13 +197,14 @@ export function workflowGraphDescriptor(
   id: string,
   workflow: WorkflowDocument,
   request: NonNullable<DiscoveredWorkflow["manifest"]["webhook"]>["request"],
+  environment: Record<string, string | undefined> = process.env,
 ): WorkflowGraphDescriptor {
   const inputSchema =
     request.type === "json" || request.type === "multipart"
       ? request.inputSchema
       : undefined;
   const inputFields = inputSchema?.fields?.length
-    ? inputSchema.fields.map(inputField)
+    ? inputSchema.fields.map((field) => inputField(field, environment))
     : request.type === "json"
       ? collectWorkflowInputFields(workflow).map((name) => ({
           name,

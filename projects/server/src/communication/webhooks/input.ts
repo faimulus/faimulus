@@ -119,8 +119,12 @@ function mimeAllowed(mimeType: string, allowed: readonly string[]): boolean {
 function scalarValue(
   field: WebhookJsonInputField,
   value: string | undefined,
+  environment: Record<string, string | undefined>,
 ): unknown {
-  if (value === undefined || value === "") return field.default;
+  if (value === undefined || value === "")
+    return field.defaultFromEnv
+      ? environment[field.defaultFromEnv]
+      : field.default;
   if (field.type === "number") {
     const parsed = Number(value);
     if (!Number.isFinite(parsed)) throw new Error("number");
@@ -157,6 +161,7 @@ export function parseWebhookInput(
   workflow: DiscoveredWorkflow,
   body: unknown,
   contentType?: string,
+  environment: Record<string, string | undefined> = process.env,
 ): ParsedWebhookInput {
   const config = workflow.manifest.webhook!.request;
   if (config.type === "json") {
@@ -179,7 +184,11 @@ export function parseWebhookInput(
           : {};
       const input: Record<string, unknown> = {};
       for (const field of config.inputSchema?.fields ?? []) {
-        const candidate = value[field.name] ?? field.default;
+        const candidate =
+          value[field.name] ??
+          (field.defaultFromEnv
+            ? environment[field.defaultFromEnv]
+            : field.default);
         if (
           field.required &&
           (candidate === undefined ||
@@ -234,7 +243,7 @@ export function parseWebhookInput(
         );
       let value: unknown;
       try {
-        value = scalarValue(field, rawValues[0]);
+        value = scalarValue(field, rawValues[0], environment);
       } catch {
         return invalid(
           400,

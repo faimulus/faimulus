@@ -31,6 +31,7 @@ export interface WebhookRouteDependencies {
   workflows: readonly DiscoveredWorkflow[];
   runStore: RunStore;
   authorizationStore: AuthorizationStore;
+  environment?: Record<string, string | undefined>;
 }
 
 /** Registers webhook routes with its host application. */
@@ -60,6 +61,7 @@ export function registerWebhookRoutes(
         workflow.manifest.id,
         workflow.workflow,
         workflow.manifest.webhook!.request,
+        dependencies.environment ?? process.env,
       );
     },
   );
@@ -136,6 +138,7 @@ export function registerWebhookRoutes(
           workflow,
           request.body,
           request.headers["content-type"],
+          dependencies.environment ?? process.env,
         );
         if ("status" in parsed)
           return reply

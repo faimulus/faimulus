@@ -155,6 +155,47 @@ webhook:
     });
   });
 
+  it("loads environment-backed webhook input defaults", async () => {
+    const root = await rootWithWorkflow(`schemaVersion: 1
+id: echo
+name: Echo
+description: Echo a request
+flow: flow.yaml
+webhook:
+  endpoints:
+    base: async
+    async: true
+  request:
+    type: multipart
+    inputSchema:
+      fields:
+        - name: converterUrl
+          required: false
+          defaultFromEnv: PDF_CONVERTOR_URL
+    fileFields:
+      - name: document
+        minItems: 1
+        maxItems: 1
+        maxBytes: 1024
+        allowedMimeTypes: ["*/*"]
+    maxTotalBytes: 1024
+`);
+    const workflows = await discoverWorkflows(root);
+
+    expect(workflows[0]?.manifest.webhook?.request).toMatchObject({
+      type: "multipart",
+      inputSchema: {
+        fields: [
+          {
+            name: "converterUrl",
+            required: false,
+            defaultFromEnv: "PDF_CONVERTOR_URL",
+          },
+        ],
+      },
+    });
+  });
+
   it("loads optional JSON webhook input schema", async () => {
     const root = await rootWithWorkflow(validManifestWithInputSchema);
     const manifest = await loadWorkflowManifest(

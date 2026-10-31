@@ -85,6 +85,8 @@ request:
 
 Each file is exposed through `flow.input` as `{ filename, mimeType, size, data }`, where `data` is base64. Repeating a text field, exceeding count or size limits, sending an empty file, or using a MIME type outside its allowlist rejects the request before execution. A `multipart` webhook also accepts JSON when no files are supplied, allowing text-only callers to avoid multipart encoding.
 
+A text input field can use `defaultFromEnv: PDF_CONVERTOR_URL` to read its default from the server environment. The value is included in the form descriptor as `defaultValue` and supplied to workflow input when the caller leaves the field blank.
+
 ## Flow document
 
 ```yaml

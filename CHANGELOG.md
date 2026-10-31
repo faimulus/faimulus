@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Added environment-backed defaults for webhook input fields, including prefilled webhook form values.
+
 ## [0.2.0] - 2026-08-31
 
 ### Added

@@ -139,6 +139,59 @@ describe("multipart webhook parsing", () => {
   });
 });
 
+describe("environment-backed webhook defaults", () => {
+  const request = {
+    type: "multipart" as const,
+    inputSchema: {
+      fields: [
+        {
+          name: "converterUrl",
+          required: false,
+          defaultFromEnv: "PDF_CONVERTOR_URL",
+        },
+      ],
+    },
+    fileFields: [],
+    maxTotalBytes: 1024,
+  };
+  const environment = { PDF_CONVERTOR_URL: "http://converter.test" };
+
+  it("prefills webhook form descriptors from the configured environment", () => {
+    const graph = workflowGraphDescriptor(
+      "book-accounting-document",
+      {
+        summary: "Example",
+        start: "start",
+        nodes: [],
+        connections: [],
+      } as unknown as WorkflowDocument,
+      request,
+      environment,
+    );
+
+    expect(graph.request.inputFields).toEqual([
+      {
+        name: "converterUrl",
+        type: "text",
+        required: false,
+        defaultValue: "http://converter.test",
+      },
+    ]);
+  });
+
+  it("supplies environment defaults when the multipart form omits the field", () => {
+    const workflow = {
+      manifest: { webhook: { request } },
+    } as unknown as DiscoveredWorkflow;
+
+    expect(
+      parseWebhookInput(workflow, {}, undefined, environment),
+    ).toMatchObject({
+      input: { converterUrl: "http://converter.test" },
+    });
+  });
+});
+
 describe("workflow webhook projection", () => {
   const workflow = {
     summary: "Example",

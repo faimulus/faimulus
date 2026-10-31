@@ -42,6 +42,7 @@ export interface WebhookJsonInputField {
   type?: WebhookJsonInputType;
   required?: boolean;
   default?: string | number | boolean;
+  defaultFromEnv?: string;
   options?: WebhookJsonInputOption[];
 }
 
@@ -204,6 +205,10 @@ const webhookJsonInputFieldSchema = z
     type: webhookJsonInputFieldTypeSchema.optional(),
     required: z.boolean().optional(),
     default: z.union([z.string(), z.number(), z.boolean()]).optional(),
+    defaultFromEnv: z
+      .string()
+      .regex(/^[A-Za-z_][A-Za-z0-9_]*$/)
+      .optional(),
     options: z
       .array(webhookJsonInputOptionSchema)
       .min(1)

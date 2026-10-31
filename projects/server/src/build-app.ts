@@ -260,6 +260,7 @@ export async function buildApp(
     workflows: discoveredWorkflows,
     runStore,
     authorizationStore,
+    environment: buildOptions.runtime?.environment ?? process.env,
   });
   return app;
 }
