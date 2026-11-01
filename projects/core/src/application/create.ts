@@ -303,7 +303,13 @@ export async function createFaimulusApplication(
     workflowCheckpointStore: checkpointStore,
     memoryCatalog: memories.catalog(),
     secretResolver,
-    httpPolicy: options.httpPolicy ?? { allowHttp: true },
+    httpPolicy: options.httpPolicy ?? {
+      allowHttp: true,
+      allowedPrivateHosts: (environment["HTTP_ALLOWED_PRIVATE_HOSTS"] ?? "")
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean),
+    },
     httpTransport: options.httpTransport,
     externalExecutionBroker:
       options.externalExecutionBroker ??

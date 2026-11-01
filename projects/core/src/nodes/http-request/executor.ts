@@ -27,6 +27,8 @@ export type HttpTransport = (
  */
 export interface HttpRequestPolicy {
   allowedHosts?: string[];
+  /** Exact hosts permitted to resolve to private addresses without restricting other destinations. */
+  allowedPrivateHosts?: string[];
   allowedCidrs?: string[];
   allowHttp?: boolean;
   allowedPorts?: number[];
@@ -154,6 +156,9 @@ async function validateUrl(url: URL, policy: HttpRequestPolicy): Promise<void> {
   );
   if (policy.allowedHosts?.length && !hostAllowed)
     throw new Error(`Destination host '${url.hostname}' is not allowed`);
+  const privateHostAllowed = (policy.allowedPrivateHosts ?? []).some(
+    (host) => host.toLowerCase() === url.hostname.toLowerCase(),
+  );
   const addresses = net.isIP(url.hostname)
     ? [url.hostname]
     : await (
@@ -166,6 +171,7 @@ async function validateUrl(url: URL, policy: HttpRequestPolicy): Promise<void> {
   for (const address of addresses) {
     const explicitlyAllowed =
       hostAllowed ||
+      privateHostAllowed ||
       (policy.allowedCidrs ?? []).some((cidr) => inCidr(address, cidr));
     if (isBlockedAddress(address) && !explicitlyAllowed)
       throw new Error(`Destination address '${address}' is blocked`);
