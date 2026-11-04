@@ -31,7 +31,7 @@ export class DuplicateWorkflowNameError extends Error {
 
 /** Registers and resolves workflow definitions. */
 export class WorkflowCatalog {
-  private readonly workflows = new NamedRegistry<WorkflowCatalogEntry>({
+  private workflows = new NamedRegistry<WorkflowCatalogEntry>({
     createDuplicateError: (name) => new DuplicateWorkflowNameError(name),
     createMissingError: (name) => new MissingWorkflowError(name),
   });
@@ -43,6 +43,17 @@ export class WorkflowCatalog {
   ) {
     for (const [tool, workflow, permissions] of entries)
       this.register(tool, workflow, permissions);
+  }
+
+  /** Atomically replaces all registered workflow definitions. */
+  replace(
+    entries: Iterable<
+      readonly [WorkflowToolManifest, WorkflowDocument, WorkflowCapability[]?]
+    >,
+  ): this {
+    const next = new WorkflowCatalog(entries);
+    this.workflows = next.workflows;
+    return this;
   }
 
   /** Registers an entry with the workflow catalog. */

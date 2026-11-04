@@ -36,7 +36,7 @@ function descriptor(
 export function registerInteractionRequestRoutes(
   app: FastifyInstance,
   dependencies: {
-    workflows: readonly DiscoveredWorkflow[];
+    workflows: () => readonly DiscoveredWorkflow[];
     runStore: RunStore;
     asyncRuns: AsyncRunService;
   },
@@ -49,7 +49,7 @@ export function registerInteractionRequestRoutes(
           !broadcastedOnly || item.broadcasted,
       )
       .map((item: InteractionRequestRecord) =>
-        descriptor(item, dependencies.workflows),
+        descriptor(item, dependencies.workflows()),
       );
 
   app.get<{
@@ -79,7 +79,7 @@ export function registerInteractionRequestRoutes(
         (candidate: InteractionRequestRecord) =>
           candidate.continuationId === request.params.id,
       );
-      const item = record && descriptor(record, dependencies.workflows);
+      const item = record && descriptor(record, dependencies.workflows());
       return (
         item ??
         reply.status(404).send({

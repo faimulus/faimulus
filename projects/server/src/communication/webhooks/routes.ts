@@ -1,4 +1,4 @@
-import {
+﻿import {
   DEFAULT_INTERACTION_REQUEST_SETTINGS,
   envelopeErrorCode,
   envelopeErrorMessage,
@@ -28,7 +28,7 @@ import {
 /** Data contract describing webhook route dependencies. */
 export interface WebhookRouteDependencies {
   launches: WorkflowLaunchService;
-  workflows: readonly DiscoveredWorkflow[];
+  workflows: () => readonly DiscoveredWorkflow[];
   runStore: RunStore;
   authorizationStore: AuthorizationStore;
   environment?: Record<string, string | undefined>;
@@ -40,19 +40,19 @@ export function registerWebhookRoutes(
   dependencies: WebhookRouteDependencies,
 ): void {
   const { launches, runStore } = dependencies;
-  const workflows = dependencies.workflows.filter(
-    (workflow) => workflow.manifest.webhook !== undefined,
-  );
-  const registry = new Map(
-    workflows.map((workflow) => [workflow.manifest.id, workflow]),
-  );
+  const workflows = () =>
+    dependencies
+      .workflows()
+      .filter((workflow) => workflow.manifest.webhook !== undefined);
+  const getWorkflow = (id: string) =>
+    workflows().find((workflow) => workflow.manifest.id === id);
 
-  app.get("/api/webhooks", async () => workflows.map(webhookDescriptor));
+  app.get("/api/webhooks", async () => workflows().map(webhookDescriptor));
 
   app.get<{ Params: { id: string } }>(
     "/api/webhooks/:id/workflow",
     async (request, reply) => {
-      const workflow = registry.get(request.params.id);
+      const workflow = getWorkflow(request.params.id);
       if (!workflow)
         return reply
           .status(404)
@@ -69,7 +69,7 @@ export function registerWebhookRoutes(
   app.get<{ Params: { id: string } }>(
     "/api/webhooks/:id/runs",
     async (request, reply) => {
-      const workflow = registry.get(request.params.id);
+      const workflow = getWorkflow(request.params.id);
       if (!workflow)
         return reply
           .status(404)
@@ -85,115 +85,120 @@ export function registerWebhookRoutes(
     },
   );
 
-  const register = (
-    workflow: DiscoveredWorkflow,
-    endpoint: string,
-    mode: "sync" | "async",
-  ): void => {
-    app.post(
-      endpoint,
-      { bodyLimit: requestBodyLimit(workflow) },
-      async (request, reply) => {
-        const token = request.headers.authorization?.startsWith("Bearer ")
-          ? request.headers.authorization.slice(7)
-          : undefined;
-        const apiKey = token
-          ? dependencies.authorizationStore.authenticateApiKey(token)
-          : undefined;
-        if (!apiKey)
-          return reply
-            .status(401)
-            .send(
-              errorBody("API_KEY_REQUIRED", "A valid API key is required."),
-            );
-        const authorization = launchAuthorization({
-          trigger: "webhook",
-          principal: { id: apiKey.principalId, type: "service" },
-          capabilities: workflow.manifest.permissions?.tools ?? [],
-        });
-        const privateSetting = parseInteractionBooleanHeader(
-          "X-Faimulus-Interaction-Private",
-          request.headers["x-faimulus-interaction-private"],
-          DEFAULT_INTERACTION_REQUEST_SETTINGS.private,
-        );
-        const broadcastedSetting = parseInteractionBooleanHeader(
-          "X-Faimulus-Interaction-Broadcasted",
-          request.headers["x-faimulus-interaction-broadcasted"],
-          DEFAULT_INTERACTION_REQUEST_SETTINGS.broadcasted,
-        );
-        if (!privateSetting.ok || !broadcastedSetting.ok)
-          return reply
-            .status(400)
-            .send(
-              errorBody(
-                "INTERACTION_REQUEST_SETTINGS_INVALID",
-                !privateSetting.ok
-                  ? privateSetting.message
-                  : broadcastedSetting.ok
-                    ? ""
-                    : broadcastedSetting.message,
-              ),
-            );
-        const parsed = parseWebhookInput(
-          workflow,
-          request.body,
-          request.headers["content-type"],
-          dependencies.environment ?? process.env,
-        );
-        if ("status" in parsed)
-          return reply
-            .status(parsed.status)
-            .send(errorBody(parsed.code, parsed.message));
-        logAccepted(workflow, parsed, request.log);
-        const sessionId = headerValue(request.headers["x-session-id"]);
-        if (mode === "sync") {
-          const result = await executeSync(
-            launches,
-            workflow,
-            parsed.input,
-            request.log,
-            authorization,
-            sessionId,
-          );
-          return result.ok
-            ? result.output
-            : reply
-                .status(result.response.status)
-                .send(errorBody(result.response.code, result.response.message));
-        }
-        const run = await launches.enqueue(workflow.manifest.id, parsed.input, {
-          callbackUrl: parsed.callbackUrl,
-          debug: parsed.debug,
-          requestId: request.id,
-          authorization,
-          sessionId,
-          interactionRequest: {
-            private: privateSetting.value,
-            broadcasted: broadcastedSetting.value,
-          },
-        });
-        const location = `/api/runs/${run.id}`;
-        request.log.info(
-          { asyncRunId: run.id, workflowId: workflow.manifest.id },
-          `${workflow.manifest.id} async webhook accepted`,
-        );
+  app.post<{ Params: { id: string; mode?: string } }>(
+    "/api/webhooks/:id/:mode?",
+    {
+      bodyLimit: Math.max(
+        DEFAULT_BODY_BYTES,
+        ...workflows().map(webhookBodyLimit),
+      ),
+    },
+    async (request, reply) => {
+      const workflow = getWorkflow(request.params.id);
+      if (!workflow)
         return reply
-          .status(202)
-          .header("location", location)
-          .send({ runId: run.id, status: "queued", statusUrl: location });
-      },
-    );
-  };
-
-  for (const workflow of workflows) {
-    const endpoint = `/api/webhooks/${workflow.manifest.id}`;
-    register(workflow, endpoint, workflow.manifest.webhook!.endpoints.base);
-    if (workflow.manifest.webhook!.endpoints.async)
-      register(workflow, `${endpoint}/async`, "async");
-  }
+          .status(404)
+          .send(errorBody("WORKFLOW_NOT_FOUND", "Workflow was not found."));
+      const webhook = workflow.manifest.webhook!;
+      const mode =
+        request.params.mode === "async" ? "async" : webhook.endpoints.base;
+      if (
+        request.params.mode &&
+        (request.params.mode !== "async" || !webhook.endpoints.async)
+      )
+        return reply
+          .status(404)
+          .send(
+            errorBody(
+              "WEBHOOK_ENDPOINT_NOT_FOUND",
+              "Webhook endpoint was not found.",
+            ),
+          );
+      const token = request.headers.authorization?.startsWith("Bearer ")
+        ? request.headers.authorization.slice(7)
+        : undefined;
+      const apiKey = token
+        ? dependencies.authorizationStore.authenticateApiKey(token)
+        : undefined;
+      if (!apiKey)
+        return reply
+          .status(401)
+          .send(errorBody("API_KEY_REQUIRED", "A valid API key is required."));
+      const authorization = launchAuthorization({
+        trigger: "webhook",
+        principal: { id: apiKey.principalId, type: "service" },
+        capabilities: workflow.manifest.permissions?.tools ?? [],
+      });
+      const privateSetting = parseInteractionBooleanHeader(
+        "X-Faimulus-Interaction-Private",
+        request.headers["x-faimulus-interaction-private"],
+        DEFAULT_INTERACTION_REQUEST_SETTINGS.private,
+      );
+      const broadcastedSetting = parseInteractionBooleanHeader(
+        "X-Faimulus-Interaction-Broadcasted",
+        request.headers["x-faimulus-interaction-broadcasted"],
+        DEFAULT_INTERACTION_REQUEST_SETTINGS.broadcasted,
+      );
+      if (!privateSetting.ok || !broadcastedSetting.ok)
+        return reply
+          .status(400)
+          .send(
+            errorBody(
+              "INTERACTION_REQUEST_SETTINGS_INVALID",
+              !privateSetting.ok
+                ? privateSetting.message
+                : broadcastedSetting.ok
+                  ? ""
+                  : broadcastedSetting.message,
+            ),
+          );
+      const parsed = parseWebhookInput(
+        workflow,
+        request.body,
+        request.headers["content-type"],
+        dependencies.environment ?? process.env,
+      );
+      if ("status" in parsed)
+        return reply
+          .status(parsed.status)
+          .send(errorBody(parsed.code, parsed.message));
+      logAccepted(workflow, parsed, request.log);
+      if (mode === "sync") {
+        const result = await executeSync(
+          launches,
+          workflow,
+          parsed.input,
+          request.log,
+          authorization,
+          headerValue(request.headers["x-session-id"]),
+        );
+        return result.ok
+          ? result.output
+          : reply
+              .status(result.response.status)
+              .send(errorBody(result.response.code, result.response.message));
+      }
+      const run = await launches.enqueue(workflow.manifest.id, parsed.input, {
+        callbackUrl: parsed.callbackUrl,
+        debug: parsed.debug,
+        requestId: request.id,
+        authorization,
+        sessionId: headerValue(request.headers["x-session-id"]),
+        interactionRequest: {
+          private: privateSetting.value,
+          broadcasted: broadcastedSetting.value,
+        },
+      });
+      const location = `/api/runs/${run.id}`;
+      return reply
+        .status(202)
+        .header("location", location)
+        .send({ runId: run.id, status: "queued", statusUrl: location });
+    },
+  );
 }
 
-function requestBodyLimit(workflow: DiscoveredWorkflow): number {
+function webhookBodyLimit(workflow: DiscoveredWorkflow): number {
   const request = workflow.manifest.webhook!.request;
   if (request.type === "multipart-file")
     return request.maxBytes + MULTIPART_OVERHEAD_BYTES;

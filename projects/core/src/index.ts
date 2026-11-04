@@ -37,6 +37,7 @@ export type {
   RunnerStreamEvent,
 } from "./runners";
 export { MemoryCatalog } from "./memory/catalog";
+export { WorkspaceReloadCoordinator } from "./workspace/reload";
 export { MemoryDriverRegistry } from "./memory/driver";
 export type {
   HttpRequestPolicy,

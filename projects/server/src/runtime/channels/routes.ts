@@ -107,7 +107,7 @@ export function registerChannelIntegrationRoutes(
   app: FastifyInstance,
   options: {
     registry: ChannelIntegrationRegistry;
-    workflows: readonly DiscoveredWorkflow[];
+    workflows: () => readonly DiscoveredWorkflow[];
     asyncRuns: AsyncRunService;
   },
 ): void {
@@ -118,7 +118,7 @@ export function registerChannelIntegrationRoutes(
         return reply
           .status(401)
           .send(errorBody("UNAUTHORIZED", "Channel authentication failed."));
-      return options.workflows.map(({ manifest, origin }) => ({
+      return options.workflows().map(({ manifest, origin }) => ({
         id: manifest.id,
         name: manifest.name,
         description: manifest.description,
@@ -140,9 +140,9 @@ export function registerChannelIntegrationRoutes(
         return reply
           .status(401)
           .send(errorBody("UNAUTHORIZED", "Channel authentication failed."));
-      const workflow = options.workflows.find(
-        ({ manifest }) => manifest.id === request.body.workflowId,
-      );
+      const workflow = options
+        .workflows()
+        .find(({ manifest }) => manifest.id === request.body.workflowId);
       if (!workflow)
         return reply
           .status(404)

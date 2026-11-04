@@ -2,7 +2,10 @@ import type { DiscoveredWorkflow } from "./manifest";
 
 /** Returns the durable, source-qualified key used by queued workflow runs. */
 export function workflowReferenceKey(workflow: DiscoveredWorkflow): string {
-  return `${encodeURIComponent(workflow.origin.sourceId)}:${encodeURIComponent(workflow.manifest.id)}:${workflow.sourceRelativeFlowPath}`;
+  const reference = `${encodeURIComponent(workflow.origin.sourceId)}:${encodeURIComponent(workflow.manifest.id)}:${workflow.sourceRelativeFlowPath}`;
+  return workflow.runtimeSnapshotId
+    ? `${reference}?snapshot=${encodeURIComponent(workflow.runtimeSnapshotId)}`
+    : reference;
 }
 
 export interface ParsedWorkflowReference {
@@ -23,7 +26,9 @@ export function parseWorkflowReferenceKey(
     return {
       sourceId: decodeURIComponent(reference.slice(0, first)),
       workflowId: decodeURIComponent(reference.slice(first + 1, second)),
-      sourceRelativeFlowPath: reference.slice(second + 1),
+      sourceRelativeFlowPath: reference
+        .slice(second + 1)
+        .split("?snapshot=", 1)[0]!,
     };
   } catch {
     return undefined;

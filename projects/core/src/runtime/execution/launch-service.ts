@@ -31,7 +31,7 @@ export interface WorkflowEnqueueOptions {
 
 /** Transport-neutral workflow lookup, execution, and enqueue coordination. */
 export class WorkflowLaunchService {
-  private readonly registry: ReadonlyMap<string, DiscoveredWorkflow>;
+  private registry: ReadonlyMap<string, DiscoveredWorkflow>;
 
   constructor(
     readonly workflows: readonly DiscoveredWorkflow[],
@@ -39,6 +39,13 @@ export class WorkflowLaunchService {
     private readonly asyncRuns: AsyncRunService,
     private readonly logger: RuntimeLogger,
   ) {
+    this.registry = new Map(
+      workflows.map((workflow) => [workflow.manifest.id, workflow]),
+    );
+  }
+
+  /** Replaces the set used for new launches. */
+  replaceWorkflows(workflows: readonly DiscoveredWorkflow[]): void {
     this.registry = new Map(
       workflows.map((workflow) => [workflow.manifest.id, workflow]),
     );

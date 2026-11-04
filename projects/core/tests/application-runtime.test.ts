@@ -126,4 +126,49 @@ describe("complete core application runtime", () => {
     expect(app.scheduler).toBeDefined();
     await app.close();
   });
+
+  it("reloads workflows atomically for new runs and keeps previous run snapshots", async () => {
+    const root = await workspace();
+    const app = await createFaimulusApplication({
+      workspaceSources: [source(root)],
+      runDatabaseFile: ":memory:",
+      configDatabaseFile: ":memory:",
+    });
+    try {
+      await fs.mkdir(path.join(root, "workflows", "added"), {
+        recursive: true,
+      });
+      await fs.writeFile(
+        path.join(root, "workflows", "added", "manifest.yaml"),
+        "schemaVersion: 1\nid: added\nname: Added\ndescription: Added workflow.\nflow: flow.yaml\n",
+      );
+      await fs.writeFile(
+        path.join(root, "workflows", "added", "flow.yaml"),
+        'start: echo\nnodes:\n  - id: echo\n    type: script\n    input:\n      value: { expr: flow.input.value }\n    script:\n      source:\n        content: "export async function main(value) { return value; }"\nconnections: []\n',
+      );
+
+      const reloaded = await app.workflows.reload();
+      expect(reloaded.map(({ manifest }) => manifest.id)).toEqual([
+        "added",
+        "echo",
+      ]);
+      expect(app.launches.get("added").manifest.id).toBe("added");
+      expect(
+        (await app.workflows.run("added", { value: "fresh" })).finalEnvelope,
+      ).toMatchObject({ output: "fresh" });
+
+      await fs.writeFile(
+        path.join(root, "workflows", "added", "manifest.yaml"),
+        "not: [valid",
+      );
+      await expect(app.workflows.reload()).rejects.toThrow();
+      expect(app.workflows.list().map(({ manifest }) => manifest.id)).toEqual([
+        "added",
+        "echo",
+      ]);
+      expect(app.launches.get("added").manifest.id).toBe("added");
+    } finally {
+      await app.close();
+    }
+  });
 });

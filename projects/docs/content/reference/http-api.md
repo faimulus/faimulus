@@ -64,10 +64,13 @@ Webhook execution calls require `Authorization: Bearer <api-key>`. The server re
 
 | Method | Path                                       | Result                                                                  |
 | ------ | ------------------------------------------ | ----------------------------------------------------------------------- |
+| `POST` | `/api/workflows/reload`                    | Reload workflow packages from configured workspace sources              |
 | `GET`  | `/api/workflows/:id/authorization/preview` | Trusted proxy principal and capabilities entitled for the workflow      |
 | `POST` | `/api/workflows/:id/authorization`         | Exchange `{ capabilityIds }` for a five-minute, single-use launch token |
 
 The authorization exchange requires a principal from `TRUSTED_IDENTITY_HEADER` and rejects capability IDs outside that principal's grants. Pass the returned token as `authorizationToken` to `POST /api/runs` or `POST /api/runs/async`; it is bound to the workflow and principal.
+
+Workflow reload requires a valid bearer API key or a trusted identity header. Discovery is strict and atomic: a failed reload leaves the active workflow set unchanged. Applications using the core runtime can request the same operation with `application.workflows.reload()`.
 
 ## Authorization registry
 

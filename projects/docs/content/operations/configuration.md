@@ -33,6 +33,8 @@ Values below are environment variables unless noted. Empty optional secrets disa
 
 Workspace discovery runs at startup. The default `strict` mode requires all configured workflows and drivers to load. `WORKSPACE_DISCOVERY_MODE=degraded` keeps healthy packages available, logs each skipped package, and returns HTTP 503 from `/ready` with sanitized issue summaries.
 
+After startup, workflows can be rediscovered from the configured sources with `application.workflows.reload()` or the protected `POST /api/workflows/reload` endpoint. Runtime reload is strict and atomic: invalid workflow packages leave the currently active workflow set unchanged. Driver and registry configuration remains a startup snapshot.
+
 `WORKSPACE_SOURCES` is a non-empty JSON array. Relative source paths resolve from the server's current working directory. For example, an application can override selected definitions from a read-only base workspace:
 
 ```dotenv

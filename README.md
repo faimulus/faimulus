@@ -131,6 +131,8 @@ npm run dev:docs
 
 Workflow packages are discovered from every configured `WORKSPACE_SOURCES` directory during server startup. Higher-priority definitions override lower-priority definitions with the same ID. Discovery is strict by default, so invalid packages or drivers stop startup. Set `WORKSPACE_DISCOVERY_MODE=degraded` to start with healthy packages while exposing skipped items through `/ready`.
 
+Applications can reload workflows at runtime with `application.workflows.reload()`. The server also provides `POST /api/workflows/reload`, authenticated with an API key or trusted proxy identity. A reload takes effect only after successful discovery and validation; failed reloads leave the active workflow set unchanged. Runs already in progress or suspended keep their workflow snapshot for the lifetime of the process. Driver and model, memory, and toolset configuration still load at startup.
+
 ## Security
 
 Workflow scripts, expressions, MCP servers, mounted drivers, HTTP targets, and model providers are trusted inputs. Tool calls are constrained by host policy, workflow manifest capabilities, and host-issued launch grants; unclassified tools require consent. MCP annotations are hints rather than authorization.

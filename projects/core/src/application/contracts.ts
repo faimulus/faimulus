@@ -91,6 +91,7 @@ export interface CreateFaimulusApplicationOptions {
   channelDataDir?: string;
   workspaceDriverDependencyRoot?: string;
   backgroundServices?: readonly BackgroundService[];
+  onWorkflowsReloaded?: (workflows: readonly DiscoveredWorkflow[]) => void;
 }
 
 /** Shared Node application used by HTTP and other local adapters. */
@@ -123,6 +124,7 @@ export interface FaimulusApplication {
   };
   workflows: {
     list(): readonly DiscoveredWorkflow[];
+    reload(): Promise<readonly DiscoveredWorkflow[]>;
     get(id: string): DiscoveredWorkflow;
     run(id: string, input: unknown): Promise<WorkflowRunResult>;
     enqueue(id: string, input: unknown): Promise<unknown>;

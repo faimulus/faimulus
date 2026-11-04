@@ -54,6 +54,7 @@ import {
 } from "../workspace/sources";
 import { workflowReferenceKey } from "../workflow/path";
 import { parseWorkflowReferenceKey } from "../workflow/path";
+import { WorkspaceReloadCoordinator } from "../workspace/reload";
 import { loadWorkflow } from "../workflow/loader";
 
 export { FaimulusApplicationError } from "./errors";
@@ -135,22 +136,19 @@ export async function createFaimulusApplication(
       "configuration",
     );
   const discoveryIssues: WorkspaceDiscoveryIssue[] = [];
-  const discoveredWorkflows = await discoverWorkspaceWorkflows(
-    workspaceSources,
-    {
-      strict: discoveryMode === "strict",
-      onIssue: (issue) => {
-        discoveryIssues.push({ kind: "workflow", issue });
-        logger.warn(
-          {
-            directory: issue.directory,
-            cause: issue.cause,
-          },
-          issue.message,
-        );
-      },
+  let discoveredWorkflows = await discoverWorkspaceWorkflows(workspaceSources, {
+    strict: discoveryMode === "strict",
+    onIssue: (issue) => {
+      discoveryIssues.push({ kind: "workflow", issue });
+      logger.warn(
+        {
+          directory: issue.directory,
+          cause: issue.cause,
+        },
+        issue.message,
+      );
     },
-  );
+  });
   const drivers = await loadDriversFromSources(
     workspaceSources,
     runDataDir,
@@ -246,6 +244,12 @@ export async function createFaimulusApplication(
   const applicationEventStore =
     options.applicationEventStore ?? defaultStorage!.applicationEvents;
   const workflowCatalog = createWorkflowCatalog(discoveredWorkflows);
+  const workflowReferences = new Map(
+    discoveredWorkflows.map((workflow) => [
+      workflowReferenceKey(workflow),
+      workflow,
+    ]),
+  );
   const configuration = new WorkspaceConfigurationStore(
     workspaceSources,
     environment,
@@ -286,12 +290,7 @@ export async function createFaimulusApplication(
     return workflow;
   };
 
-  const workflowsByReference = new Map(
-    discoveredWorkflows.map((workflow) => [
-      workflowReferenceKey(workflow),
-      workflow,
-    ]),
-  );
+  const workflowsByReference = workflowReferences;
   const workflowsRoot = process.cwd();
   const execution = new WorkflowExecutionService({
     modelCatalog: options.modelCatalog,
@@ -442,7 +441,7 @@ export async function createFaimulusApplication(
     }
     channelClient = new LocalFaimulusClient({
       channelId,
-      workflows: discoveredWorkflows,
+      workflows: () => discoveredWorkflows,
       asyncRuns,
       runStore: runs,
     });
@@ -487,10 +486,49 @@ export async function createFaimulusApplication(
     logger,
   );
 
+  const reloadCoordinator = new WorkspaceReloadCoordinator(
+    { workflows: discoveredWorkflows },
+    async () => ({
+      workflows: (
+        await discoverWorkspaceWorkflows(workspaceSources, {
+          strict: true,
+          onIssue: (issue) => {
+            logger.warn(
+              { directory: issue.directory, cause: issue.cause },
+              issue.message,
+            );
+          },
+        })
+      ).map((workflow) => ({ ...workflow, runtimeSnapshotId: randomUUID() })),
+    }),
+    (candidate) => {
+      workflowCatalog.replace(
+        candidate.workflows
+          .filter((workflow) => workflow.manifest.tool)
+          .map((workflow) => [
+            workflow.manifest.tool!,
+            workflow.workflow,
+            workflow.manifest.permissions?.tools ?? [],
+          ]),
+      );
+      for (const workflow of candidate.workflows)
+        workflowsByReference.set(workflowReferenceKey(workflow), workflow);
+      discoveredWorkflows = candidate.workflows;
+      launches.replaceWorkflows(candidate.workflows);
+      scheduler.replaceWorkflows(candidate.workflows);
+      try {
+        options.onWorkflowsReloaded?.(candidate.workflows);
+      } catch (error) {
+        logger.error({ err: error }, "workspace reload observer failed");
+      }
+    },
+  );
   const application: FaimulusApplication = {
     workspaceSources,
     runDataDir,
-    discoveredWorkflows,
+    get discoveredWorkflows() {
+      return reloadCoordinator.snapshot.workflows;
+    },
     drivers,
     discoveryIssues,
     configuration,
@@ -522,7 +560,8 @@ export async function createFaimulusApplication(
       configuration,
     },
     workflows: {
-      list: () => discoveredWorkflows,
+      list: () => reloadCoordinator.snapshot.workflows,
+      reload: async () => (await reloadCoordinator.reload()).workflows,
       get: getWorkflow,
       run: async (id, input) => {
         const workflow = getWorkflow(id);

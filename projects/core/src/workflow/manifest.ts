@@ -129,6 +129,8 @@ export interface DiscoveredWorkflow {
   workflow: WorkflowDocument;
   origin: WorkspaceOrigin;
   sourceRelativeFlowPath: string;
+  /** Runtime generation used to keep queued runs bound to their source snapshot. */
+  runtimeSnapshotId?: string;
 }
 
 /** Data contract describing workflow discovery issue. */

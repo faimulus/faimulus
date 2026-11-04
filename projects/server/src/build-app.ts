@@ -7,6 +7,7 @@ import {
   discoverWorkflows,
   type WorkspaceDriverIssue,
   ConfiguredApiKey,
+  type DiscoveredWorkflow,
   InteractionRequestRecord,
   type RuntimeLogger,
   parseWorkflowReferenceKey,
@@ -37,6 +38,7 @@ import { registerAiModelRoutes } from "./routes/ai-models";
 import { LaunchAuthorizationTokens } from "./runtime/authorization/tokens";
 import { registerAuthorizationRoutes } from "./runtime/authorization/routes";
 import { registerMemoryRoutes } from "./routes/memory";
+import { registerWorkflowRoutes } from "./routes/workflows";
 
 export type { BuildAppOptions, ServerHttpOptions } from "./config";
 
@@ -56,6 +58,9 @@ export async function buildApp(
     context?: Record<string, unknown>;
   }> = [];
   const driverIssues: WorkspaceDriverIssue[] = [];
+  const reloadGrantUpdater: {
+    current?: (workflows: readonly DiscoveredWorkflow[]) => void;
+  } = {};
   const inMemory = process.env.NODE_ENV === "test";
   const runtimeLogTarget: { current?: RuntimeLogger } = {};
   const runtimeLog = (
@@ -88,10 +93,13 @@ export async function buildApp(
     configDatabaseFile:
       options.configDatabaseFile ?? (inMemory ? ":memory:" : undefined),
     apiKeys: configuredApiKeys,
+    onWorkflowsReloaded: (workflows) => {
+      reloadGrantUpdater.current?.(workflows);
+    },
     logger: bufferedLogger(),
     onDriverIssue: (issue) => driverIssues.push(issue),
   });
-  const discoveredWorkflows = sharedApplication.discoveredWorkflows;
+  const discoveredWorkflows = () => sharedApplication.discoveredWorkflows;
   const workspaceDrivers = sharedApplication.drivers;
   if (sharedApplication.channelRuntime && config.channelSecret.length < 16) {
     await sharedApplication.close();
@@ -120,7 +128,12 @@ export async function buildApp(
   const aiProviderRegistry = sharedApplication.aiProviders;
   const aiModelRegistryStore = sharedApplication.stores.aiModels;
   const authorizationStore = sharedApplication.stores.authorization;
-  const fullAccessGrants = allCapabilityGrants(discoveredWorkflows);
+  reloadGrantUpdater.current = (workflows) => {
+    const grants = allCapabilityGrants(workflows);
+    for (const apiKey of configuredApiKeys)
+      authorizationStore.setGrants(apiKey.principalId, grants);
+  };
+  const fullAccessGrants = allCapabilityGrants(discoveredWorkflows());
   for (const apiKey of configuredApiKeys)
     authorizationStore.setGrants(apiKey.principalId, fullAccessGrants);
   const memoryDriverRegistry = sharedApplication.memoryDrivers;
@@ -132,12 +145,6 @@ export async function buildApp(
   );
   eventHub.attach(app.server);
   const scheduleStore = sharedApplication.stores.schedules;
-  const workflowIdByPath = new Map(
-    discoveredWorkflows.map((workflow) => [
-      workflowReferenceKey(workflow),
-      workflow.manifest.id,
-    ]),
-  );
   const applicationEvents = new ApplicationEventHub(
     sharedApplication.events.application,
     async () => ({
@@ -147,7 +154,12 @@ export async function buildApp(
           requestId: item.continuationId,
           runId: item.run.id,
           workflowId:
-            workflowIdByPath.get(item.run.workflowReference) ??
+            new Map(
+              discoveredWorkflows().map((workflow) => [
+                workflowReferenceKey(workflow),
+                workflow.manifest.id,
+              ]),
+            ).get(item.run.workflowReference) ??
             parseWorkflowReferenceKey(item.run.workflowReference)?.workflowId,
           scheduleId: item.run.scheduleId,
           questions: interactionQuestions(item.checkpoint.request),
@@ -187,7 +199,7 @@ export async function buildApp(
           }),
         ),
         runDataDir: sharedApplication.runDataDir,
-        workflowCount: discoveredWorkflows.length,
+        workflowCount: discoveredWorkflows().length,
         providerDriverCount: workspaceDrivers.providers.length,
         memoryDriverCount: workspaceDrivers.memories.length,
         channelDriverCount: workspaceDrivers.channels.length,
@@ -261,6 +273,11 @@ export async function buildApp(
     runStore,
     authorizationStore,
     environment: buildOptions.runtime?.environment ?? process.env,
+  });
+  registerWorkflowRoutes(app, {
+    application: sharedApplication,
+    authorizationStore,
+    trustedIdentityHeader: config.trustedIdentityHeader,
   });
   return app;
 }

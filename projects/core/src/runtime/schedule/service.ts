@@ -176,7 +176,7 @@ function validatedInput(
 export class ScheduleService {
   private timer?: NodeJS.Timeout;
   private ticking = false;
-  private readonly workflows: Map<string, DiscoveredWorkflow>;
+  private workflows: Map<string, DiscoveredWorkflow>;
 
   constructor(
     private readonly options: {
@@ -192,6 +192,11 @@ export class ScheduleService {
     this.workflows = new Map(
       options.discoveredWorkflows.map((item) => [item.manifest.id, item]),
     );
+  }
+
+  /** Replaces the workflow definitions available to schedules. */
+  replaceWorkflows(workflows: readonly DiscoveredWorkflow[]): void {
+    this.workflows = new Map(workflows.map((item) => [item.manifest.id, item]));
   }
 
   /** Performs the descriptors operation for the schedule service. */

@@ -15,4 +15,22 @@ describe("server", () => {
 
     await app.close();
   });
+
+  it("protects the workflow reload route and delegates to runtime reload", async () => {
+    const app = await buildApp();
+    const unauthorized = await app.inject({
+      method: "POST",
+      url: "/api/workflows/reload",
+    });
+    expect(unauthorized.statusCode).toBe(401);
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/workflows/reload",
+      headers: { authorization: "Bearer application-test-key" },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ count: 0, workflows: [] });
+    await app.close();
+  });
 });

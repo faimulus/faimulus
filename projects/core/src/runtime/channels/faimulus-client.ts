@@ -40,7 +40,7 @@ export class LocalFaimulusClient implements FaimulusClient {
   constructor(
     private readonly options: {
       channelId: string;
-      workflows: readonly DiscoveredWorkflow[];
+      workflows: () => readonly DiscoveredWorkflow[];
       asyncRuns: AsyncRunService;
       runStore: RunStore;
     },
@@ -48,7 +48,7 @@ export class LocalFaimulusClient implements FaimulusClient {
 
   /** Returns workflows visible to the local Faimulus client. */
   async workflows(): Promise<readonly ChannelWorkflowDescriptor[]> {
-    return this.options.workflows.map(({ manifest, origin }) => ({
+    return this.options.workflows().map(({ manifest, origin }) => ({
       id: manifest.id,
       name: manifest.name,
       description: manifest.description,
@@ -61,9 +61,9 @@ export class LocalFaimulusClient implements FaimulusClient {
     channelInstanceId: string,
     request: ChannelMessageSubmission,
   ): Promise<ChannelSubmittedRun> {
-    const workflow = this.options.workflows.find(
-      ({ manifest }) => manifest.id === request.workflowId,
-    );
+    const workflow = this.options
+      .workflows()
+      .find(({ manifest }) => manifest.id === request.workflowId);
     if (!workflow) throw new Error("Workflow was not found.");
     const run = await this.options.asyncRuns.enqueueValidated({
       workflowReference: workflowReferenceKey(workflow),

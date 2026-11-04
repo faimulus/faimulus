@@ -71,7 +71,7 @@ export interface RunRouteDependencies {
   store: RunStore;
   asyncRuns: AsyncRunService;
   execution: WorkflowExecutionService;
-  workflows: readonly DiscoveredWorkflow[];
+  workflows: () => readonly DiscoveredWorkflow[];
   trustedIdentityHeader?: string;
   authorizationTokens: LaunchAuthorizationTokens;
   authorizationStore: AuthorizationStore;
@@ -87,9 +87,9 @@ export function registerRunRoutes(
   app.get<{ Params: { id: string } }>(
     "/api/workflows/:id/authorization/preview",
     async (request, reply) => {
-      const workflow = dependencies.workflows.find(
-        ({ manifest }) => manifest.id === request.params.id,
-      );
+      const workflow = dependencies
+        .workflows()
+        .find(({ manifest }) => manifest.id === request.params.id);
       if (!workflow)
         return reply
           .status(404)
@@ -130,9 +130,9 @@ export function registerRunRoutes(
       },
     },
     async (request, reply) => {
-      const workflow = dependencies.workflows.find(
-        ({ manifest }) => manifest.id === request.params.id,
-      );
+      const workflow = dependencies
+        .workflows()
+        .find(({ manifest }) => manifest.id === request.params.id);
       if (!workflow)
         return reply
           .status(404)
@@ -241,9 +241,9 @@ export function registerRunRoutes(
         request.body.callbackUrl,
       );
       try {
-        const discovered = dependencies.workflows.find(
-          (workflow) => workflow.manifest.id === request.body.workflowId,
-        );
+        const discovered = dependencies
+          .workflows()
+          .find((workflow) => workflow.manifest.id === request.body.workflowId);
         if (!discovered)
           return reply
             .status(404)
@@ -342,9 +342,9 @@ export function registerRunRoutes(
     { schema: { body: runRequestSchema } },
     async (request, reply) => {
       try {
-        const discovered = dependencies.workflows.find(
-          (workflow) => workflow.manifest.id === request.body.workflowId,
-        );
+        const discovered = dependencies
+          .workflows()
+          .find((workflow) => workflow.manifest.id === request.body.workflowId);
         if (!discovered)
           return reply
             .status(404)
