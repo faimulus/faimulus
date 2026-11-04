@@ -12,6 +12,7 @@ export interface WorkflowNodeDef extends WorkflowNodeBase {
 /** Runtime definition for workflow node. */
 export const workflowNodeDefinition: NodeTypeDefinition<WorkflowNodeDef> = {
   type: "workflow",
+  executionMode: "sequential",
   schema: commonNodeSchema.extend({
     type: z.literal("workflow"),
     workflow: z.string().trim().min(1),

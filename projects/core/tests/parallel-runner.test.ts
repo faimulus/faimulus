@@ -1,5 +1,14 @@
-import { describe, expect, it } from "vitest";
-import { runWorkflow, type HttpTransport, type WorkflowDocument } from "../src";
+import { describe, expect, it, vi } from "vitest";
+import type { AgentCapableModel } from "@faimulus/driver-sdk";
+import {
+  AiModelCatalog,
+  InMemoryWorkflowCheckpointStore,
+  runWorkflow,
+  type HttpTransport,
+  type WorkflowDocument,
+} from "../src";
+import { resumeWorkflow } from "../src/runners";
+import { WorkflowCatalog } from "../src/workflow/catalog";
 
 function parallelFlow(): WorkflowDocument {
   return {
@@ -63,6 +72,166 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 }
 
 describe("parallel workflow execution", () => {
+  it("keeps HTTP branches parallel and waits for both before an agent turn", async () => {
+    const flow = parallelFlow();
+    flow.nodes[4] = {
+      id: "agent",
+      type: "agent-request",
+      model: { role: "agent" },
+      maxSteps: 1,
+      input: { responses: { expr: "nodes['requests-finished'].output" } },
+    };
+    flow.connections[4].to = "agent";
+    flow.nodes.push({
+      id: "final",
+      type: "script",
+      input: { answer: { expr: "nodes.agent.output.output" } },
+      script: {
+        source: {
+          content: "export async function main(answer) { return { answer }; }",
+        },
+      },
+    });
+    flow.connections.push({ from: "agent", route: "final", to: "final" });
+    const executeAgentTurn = vi.fn().mockResolvedValue({
+      type: "final",
+      output: "structured",
+    });
+    const model = { execute: vi.fn(), executeAgentTurn } as AgentCapableModel;
+    const bothStarted = deferred();
+    const firstFinished = deferred();
+    const releaseSlow = deferred();
+    let starts = 0;
+    const execution = runWorkflow(
+      flow,
+      {},
+      {
+        modelCatalog: new AiModelCatalog([["agent", model]]),
+        httpPolicy: { resolveHostname: async () => ["93.184.216.34"] },
+        httpTransport: async (url) => {
+          if (++starts === 2) bothStarted.resolve();
+          if (String(url).endsWith("/b")) await releaseSlow.promise;
+          return Response.json({ source: String(url).slice(-1) });
+        },
+        onNodeEnd: (id) => {
+          if (id === "request-a") firstFinished.resolve();
+        },
+      },
+    );
+    await bothStarted.promise;
+    await firstFinished.promise;
+    expect(executeAgentTurn).not.toHaveBeenCalled();
+    releaseSlow.resolve();
+    const result = await execution;
+    expect(result.status).toBe("success");
+    expect(executeAgentTurn).toHaveBeenCalledTimes(1);
+    const messages = executeAgentTurn.mock.calls[0][0].messages;
+    expect(JSON.parse(messages[0].content).input.responses).toEqual({
+      first: { source: "a" },
+      second: { source: "b" },
+    });
+    expect(result.finalNodeId).toBe("final");
+    expect(result.finalEnvelope.output).toEqual({ answer: "structured" });
+  });
+
+  it.each([false, true])(
+    "resumes all branches without replaying HTTP requests (nested=%s)",
+    async (nested) => {
+      const flow = parallelFlow();
+      const ask: WorkflowDocument = {
+        start: "ask",
+        nodes: [
+          {
+            id: "ask",
+            type: "interaction-input",
+            input: { prompt: { value: "Continue?" } },
+          },
+        ],
+        connections: [],
+      };
+      flow.nodes[4] = nested
+        ? { id: "continue", type: "workflow", workflow: "ask" }
+        : { ...ask.nodes[0], id: "continue" };
+      // The interaction is ready alongside the requests. It must checkpoint only
+      // once the parallel branches have settled, including their joined output.
+      flow.connections[4] = { from: "prepare", to: "continue" };
+      flow.nodes.push(
+        {
+          id: "left",
+          type: "script",
+          input: { answer: { expr: "nodes.continue.output" } },
+          script: {
+            source: {
+              content:
+                "export async function main(answer) { return { answer }; }",
+            },
+          },
+        },
+        {
+          id: "right",
+          type: "script",
+          input: { answer: { expr: "nodes.continue.output" } },
+          script: {
+            source: {
+              content:
+                "export async function main(answer) { return { answer }; }",
+            },
+          },
+        },
+        {
+          id: "result",
+          type: "join",
+          input: {
+            left: { expr: "nodes.left.output" },
+            right: { expr: "nodes.right.output" },
+            responses: { expr: "nodes['requests-finished'].output" },
+          },
+        },
+      );
+      flow.connections.push(
+        { from: "continue", to: "left" },
+        { from: "continue", to: "right" },
+        { from: "left", to: "result" },
+        { from: "right", to: "result" },
+        { from: "requests-finished", to: "result" },
+      );
+      const httpTransport = vi.fn(async () => Response.json({ ok: true }));
+      const options = {
+        workflowCheckpointStore: new InMemoryWorkflowCheckpointStore(),
+        workflowCatalog: new WorkflowCatalog([
+          [
+            {
+              name: "ask",
+              description: "Ask",
+              inputSchema: { type: "object" },
+            },
+            ask,
+          ],
+        ]),
+        httpPolicy: { resolveHostname: async () => ["93.184.216.34"] },
+        httpTransport,
+      };
+      const suspended = await runWorkflow(flow, {}, options);
+      expect(suspended.status).toBe("suspended");
+      if (suspended.finalEnvelope.status !== "suspended")
+        throw new Error("Expected suspension");
+      expect(httpTransport).toHaveBeenCalledTimes(2);
+      const resumed = await resumeWorkflow(
+        suspended.finalEnvelope.continuationId,
+        "yes",
+        options,
+      );
+      expect(resumed.status).toBe("success");
+      expect(resumed.finalNodeId).toBe("result");
+      expect(resumed.finalEnvelope.output).toEqual({
+        left: { answer: "yes" },
+        right: { answer: "yes" },
+        responses: { first: { ok: true }, second: { ok: true } },
+      });
+      expect(httpTransport).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("starts sibling requests concurrently, joins their outputs, and continues", async () => {
     const release = deferred();
     const bothStarted = deferred();

@@ -10,6 +10,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - Added environment-backed defaults for webhook input fields, including prefilled webhook form values.
 
+### Fixed
+
+- Preserved parallel branches and joins in acyclic workflows containing agent, tool, interaction, or nested workflow nodes, including suspension and resume without repeating completed requests.
+
 ## [0.2.0] - 2026-08-31
 
 ### Added

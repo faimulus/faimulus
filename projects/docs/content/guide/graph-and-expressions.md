@@ -25,6 +25,8 @@ They run as trusted JavaScript expressions in the host process. Treat workflow a
 
 The graph starts at `start`. A node becomes ready when its active predecessors complete. Independent ready nodes may run concurrently; sequential node types and controlled agent cycles constrain execution. Route-bearing envelopes activate only matching routed connections. A `join` waits for active incoming branches, not branches excluded by routing.
 
+In acyclic workflows, adding an `agent-request`, `tool-call`, `interaction-input`, or nested `workflow` node preserves parallel scheduling of independent branches. These nodes run one at a time after active parallel work finishes so suspension checkpoints retain completed outputs. Resuming restores completed nodes and continues all active branches without repeating upstream requests. Workflows containing controlled agent cycles use explicit traversal of one matching outgoing connection at a time.
+
 ## Envelopes
 
 Every node returns one status:

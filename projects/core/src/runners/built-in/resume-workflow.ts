@@ -8,6 +8,8 @@ import {
 } from "../../toolsets/catalog";
 import type {
   NodeExecutionEnvelope,
+  WorkflowContext,
+  WorkflowDocument,
   WorkflowRunResult,
 } from "../../workflow/contracts";
 import { WorkflowCatalog } from "../../workflow/catalog";
@@ -28,6 +30,7 @@ import {
   runExplicitAgentWorkflow,
   validateJsonSchema,
 } from "./run-workflow";
+import { requiresRoutedTraversal } from "./execution-mode";
 
 /**
  * Consumes a suspended continuation and supplies its interaction response.
@@ -209,12 +212,45 @@ export async function resumeWorkflow(
   context.nodes[nodeId] = { output };
   context.history.push({ sequence: context.history.length, nodeId, envelope });
   await nestedOptions.onNodeEnd?.(nodeId, envelope);
+  const result = await continueWorkflow(
+    workflow,
+    context,
+    nodeId,
+    envelope,
+    nestedOptions,
+  );
+  return unwindWorkflowResult(result, parents, nestedOptions);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function continueWorkflow(
+  workflow: WorkflowDocument,
+  context: WorkflowContext,
+  nodeId: string,
+  envelope: Extract<NodeExecutionEnvelope, { status: "success" }>,
+  options: RunWorkflowOptions,
+): Promise<WorkflowRunResult> {
+  if (!requiresRoutedTraversal(workflow)) {
+    // Restore every completed node and its selected route. This keeps upstream
+    // side effects from repeating and activates all branches after the response.
+    const nodes: Record<string, NodeExecutionEnvelope> = {};
+    for (const entry of context.history)
+      if (entry.envelope.status === "success")
+        nodes[entry.nodeId] = entry.envelope;
+    return runBuiltInWorkflow(workflow, context.input, {
+      ...options,
+      context,
+      resumeFrom: { nodeId, envelope, nodes },
+    });
+  }
   const next = workflow.connections.find(
     (edge) => edge.from === nodeId && (edge.route ?? "default") === "default",
   );
-  let result: WorkflowRunResult;
   if (!next)
-    result = buildResult(
+    return buildResult(
       "success",
       nodeId,
       envelope,
@@ -223,25 +259,21 @@ export async function resumeWorkflow(
       [],
       context,
     );
-  else
-    // Explicit workflows resume after the suspended node rather than executing
-    // it again, which would ask the same question or approval twice.
-    result = await runExplicitAgentWorkflow(
-      workflow,
-      context.input,
-      { ...nestedOptions, context },
-      registry,
-      models,
-      effectiveToolsets,
-      validateWorkflow(workflow, registry),
-      context,
-      next.to,
-    );
-  return unwindWorkflowResult(result, parents, nestedOptions);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  const registry = options.nodeRegistry ?? createBuiltInNodeRegistry();
+  const workflows = options.workflowCatalog ?? new WorkflowCatalog();
+  const toolsets = new ToolsetCatalog(options.toolsetCatalog?.entries());
+  toolsets.register("workflow", new WorkflowToolset(workflows));
+  return runExplicitAgentWorkflow(
+    workflow,
+    context.input,
+    { ...options, context },
+    registry,
+    options.modelCatalog ?? new AiModelCatalog(),
+    toolsets,
+    validateWorkflow(workflow, registry),
+    context,
+    next.to,
+  );
 }
 
 async function unwindWorkflowResult(
@@ -327,66 +359,17 @@ async function unwindWorkflowResult(
       nodeId: frame.nodeId,
       envelope,
     });
-    const next = frame.workflow.connections.find(
-      (edge) =>
-        edge.from === frame.nodeId && (edge.route ?? "default") === "default",
-    );
-    if (!next) {
-      // Finishing the caller may itself provide the output for its parent, so
-      // continue unwinding until the root frame is exhausted.
-      result = buildResult(
-        "success",
-        frame.nodeId,
-        envelope,
-        { [frame.nodeId]: envelope },
-        Date.now(),
-        [],
-        frame.context,
-      );
-      continue;
-    }
-    const registry = options.nodeRegistry ?? createBuiltInNodeRegistry();
-    if (
-      !frame.workflow.nodes.some(
-        (node) => registry.get(node.type).executionMode === "sequential",
-      )
-    ) {
-      // Restore the completed caller node in graph mode; runWorkflow rebuilds
-      // route state from this seed and schedules only its downstream nodes.
-      result = await runBuiltInWorkflow(frame.workflow, frame.context.input, {
-        ...options,
-        context: frame.context,
-        checkpointParents: remaining,
-        permissions: frame.permissions ?? [],
-        authorization: frame.authorization,
-        resumeFrom: {
-          nodeId: frame.nodeId,
-          envelope,
-          nodes: { [frame.nodeId]: envelope },
-        },
-      });
-      continue;
-    }
-    const workflows = options.workflowCatalog ?? new WorkflowCatalog();
-    const baseToolsets = options.toolsetCatalog ?? new ToolsetCatalog();
-    const effectiveToolsets = new ToolsetCatalog(baseToolsets.entries());
-    effectiveToolsets.register("workflow", new WorkflowToolset(workflows));
-    result = await runExplicitAgentWorkflow(
+    result = await continueWorkflow(
       frame.workflow,
-      frame.context.input,
+      frame.context,
+      frame.nodeId,
+      envelope,
       {
         ...options,
-        context: frame.context,
         checkpointParents: remaining,
         permissions: frame.permissions ?? [],
         authorization: frame.authorization,
       },
-      registry,
-      options.modelCatalog ?? new AiModelCatalog(),
-      effectiveToolsets,
-      validateWorkflow(frame.workflow, registry),
-      frame.context,
-      next.to,
     );
   }
   return result;

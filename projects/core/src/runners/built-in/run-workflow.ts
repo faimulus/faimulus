@@ -23,6 +23,7 @@ import type {
   WorkflowContext,
 } from "../../workflow/contracts";
 import type { RunWorkflowOptions } from "./contracts";
+import { requiresRoutedTraversal } from "./execution-mode";
 import {
   evaluateToolPermission,
   visibleWorkflowCapabilities,
@@ -588,8 +589,8 @@ export async function runExplicitAgentWorkflow(
 /**
  * Validates and executes a workflow document.
  *
- * Ordinary graphs use dependency-aware concurrent scheduling. Workflows that
- * contain a sequential node use explicit routed traversal instead. The promise
+ * Acyclic graphs use dependency-aware concurrent scheduling. Controlled cycles
+ * use explicit routed traversal instead. The promise
  * resolves for business failures and suspensions; those outcomes are represented
  * by `WorkflowRunResult.status`, while invalid configuration may throw.
  */
@@ -628,13 +629,8 @@ export async function runBuiltInWorkflow(
   for (const capability of options.permissions ?? [])
     toolsetCatalog.get(capability.tool.slice(0, capability.tool.indexOf("/")));
 
-  if (
-    workflow.nodes.some(
-      (node) => nodeRegistry.get(node.type).executionMode === "sequential",
-    )
-  ) {
-    // Agent-style nodes need deterministic, one-edge-at-a-time traversal so a
-    // suspension has an unambiguous continuation point.
+  if (requiresRoutedTraversal(workflow)) {
+    // Controlled loops revisit nodes and therefore need routed traversal.
     return runExplicitAgentWorkflow(
       workflow,
       flowInput,
@@ -863,7 +859,20 @@ export async function runBuiltInWorkflow(
   while (true) {
     resolveInactiveNodes();
     if (!failureSeen && !suspensionSeen) {
-      for (const node of readyNodes()) {
+      const ready = readyNodes();
+      const parallel = ready.filter(
+        (node) => nodeRegistry.get(node.type).executionMode !== "sequential",
+      );
+      // Sequential nodes can checkpoint shared context. Drain parallel work
+      // first and run one such node at a time so snapshots lose no completions.
+      const scheduled = options.sequential
+        ? ready.slice(0, 1)
+        : parallel.length > 0
+          ? parallel
+          : running.size === 0
+            ? ready.slice(0, 1)
+            : [];
+      for (const node of scheduled) {
         running.set(node.id, runNode(node));
         if (options.sequential) break;
       }

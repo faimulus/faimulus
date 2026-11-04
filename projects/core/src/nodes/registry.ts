@@ -110,6 +110,7 @@ export interface NodeTypeDefinition<TNode extends RegistryNode = RegistryNode> {
   warnings?: (node: TNode) => WorkflowValidationWarning[];
   load?: (node: TNode, context: NodeLoadContext) => Promise<TNode>;
   preflight?: (node: TNode, context?: NodePreflightContext) => void;
+  /** Sequential nodes run alone after active graph branches finish. */
   executionMode?: "parallel" | "sequential";
   cycle?: "none" | "participant" | "controller";
   execute?: (
