@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Added provider-reported AI credit usage to each `agent-request` node in async run snapshots while preserving the run-level aggregate.
 - Added runtime workflow reload through `application.workflows.reload()` and the protected `POST /api/workflows/reload` endpoint. Reloads replace workflows atomically, and active runs keep their current workflow snapshot.
 - Added environment-backed defaults for webhook input fields, including prefilled webhook form values.
 

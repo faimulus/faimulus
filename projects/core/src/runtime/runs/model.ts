@@ -41,6 +41,7 @@ export interface RunNodeSnapshot {
   route?: string;
   output?: unknown;
   error?: unknown;
+  metadata?: { creditsUsed?: number; [key: string]: unknown };
 }
 
 /** Persisted representation of async run. */

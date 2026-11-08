@@ -5,6 +5,7 @@ import { createHmac } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AsyncDispatcher,
+  AiModelCatalog,
   MissingToolsetError,
   SqliteRunStore,
   toPublicRun,
@@ -206,7 +207,9 @@ describe("durable asynchronous runs", () => {
     expect(completed.json()).toMatchObject({
       status: "success",
       result: { finalEnvelope: { output: { value: 4 } } },
+      nodeStates: { echo: { state: "completed" } },
     });
+    expect(completed.json().nodeStates.echo.metadata).toBeUndefined();
 
     const synchronous = await app.inject({
       method: "POST",
@@ -215,6 +218,61 @@ describe("durable asynchronous runs", () => {
     });
     expect(synchronous.statusCode).toBe(200);
     expect(synchronous.json().finalEnvelope.output).toBe(5);
+  });
+
+  it("returns per-agent credits in node snapshots and keeps the run aggregate", async () => {
+    const root = await fs.mkdtemp(
+      path.join(os.tmpdir(), "faimulus-agent-usage-"),
+    );
+    directories.push(root);
+    await fs.writeFile(
+      path.join(root, "flow.yaml"),
+      `start: first
+nodes:
+  - id: first
+    type: agent-request
+    maxSteps: 1
+  - id: second
+    type: agent-request
+    maxSteps: 1
+connections:
+  - from: first
+    to: second
+    route: final
+`,
+      "utf8",
+    );
+    let call = 0;
+    const app = await buildApp({
+      workflowRoot: root,
+      modelCatalog: new AiModelCatalog([
+        [
+          "general",
+          {
+            execute: vi.fn(),
+            executeAgentTurn: vi.fn(async () => ({
+              type: "final" as const,
+              output: "ok",
+              usage: { creditsUsed: [1.25, 2.5][call++] },
+            })),
+          } as import("@faimulus/driver-sdk").AgentCapableModel,
+        ],
+      ]),
+    });
+    apps.push(app);
+
+    const accepted = await app.inject({
+      method: "POST",
+      url: "/api/runs/async",
+      payload: { workflowId: "flow" },
+    });
+    const completed = await awaitTerminal(app, accepted.json().statusUrl);
+
+    expect(completed.json().nodeStates).toMatchObject({
+      first: { state: "completed", metadata: { creditsUsed: 1.25 } },
+      second: { state: "completed", metadata: { creditsUsed: 2.5 } },
+    });
+    expect(completed.json().result.metadata.creditsUsed).toBe(3.75);
   });
 
   it("returns not-found and rejects malformed or disallowed callback requests", async () => {

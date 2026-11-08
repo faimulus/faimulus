@@ -26,6 +26,87 @@ const base: WorkflowDocument = {
 };
 
 describe("workflow context", () => {
+  it("preserves per-agent credits, reported zero, and unavailable usage", async () => {
+    const executeAgentTurn = vi
+      .fn()
+      .mockResolvedValueOnce({
+        type: "final",
+        output: "a",
+        usage: { creditsUsed: 1.25 },
+      })
+      .mockResolvedValueOnce({
+        type: "final",
+        output: "b",
+        usage: { creditsUsed: 2.5 },
+      })
+      .mockResolvedValueOnce({
+        type: "final",
+        output: "c",
+        usage: { creditsUsed: 0 },
+      })
+      .mockResolvedValueOnce({ type: "final", output: "d" });
+    const workflow: WorkflowDocument = {
+      start: "agent-a",
+      nodes: ["agent-a", "agent-b", "agent-zero", "agent-unknown"].map(
+        (id) => ({ id, type: "agent-request", maxSteps: 1 }),
+      ),
+      connections: [
+        { from: "agent-a", to: "agent-b", route: "final" },
+        { from: "agent-b", to: "agent-zero", route: "final" },
+        { from: "agent-zero", to: "agent-unknown", route: "final" },
+      ],
+    };
+    const result = await runWorkflow(
+      workflow,
+      {},
+      {
+        modelCatalog: new AiModelCatalog([
+          [
+            "general",
+            { execute: vi.fn(), executeAgentTurn } as AgentCapableModel,
+          ],
+        ]),
+      },
+    );
+
+    expect(result.nodes["agent-a"].metadata?.creditsUsed).toBe(1.25);
+    expect(result.nodes["agent-b"].metadata?.creditsUsed).toBe(2.5);
+    expect(result.nodes["agent-zero"].metadata?.creditsUsed).toBe(0);
+    expect(result.nodes["agent-unknown"].metadata?.creditsUsed).toBeUndefined();
+    expect(result.metadata.creditsUsed).toBe(3.75);
+  });
+
+  it("retains partial agent usage when the model request fails", async () => {
+    const executeAgentTurn = vi.fn(
+      async (request: {
+        onUsage?: (usage: { creditsUsed?: number }) => void;
+      }) => {
+        request.onUsage?.({ creditsUsed: 0.75 });
+        throw new Error("provider interrupted");
+      },
+    );
+    const result = await runWorkflow(
+      {
+        start: "agent",
+        nodes: [{ id: "agent", type: "agent-request", maxSteps: 1 }],
+        connections: [],
+      },
+      {},
+      {
+        modelCatalog: new AiModelCatalog([
+          [
+            "general",
+            { execute: vi.fn(), executeAgentTurn } as AgentCapableModel,
+          ],
+        ]),
+      },
+    );
+
+    expect(result.finalEnvelope.status).toBe("failure");
+    expect(result.finalEnvelope.metadata?.creditsUsed).toBe(0.75);
+    expect(result.metadata.creditsUsed).toBe(0.75);
+  });
+
   it("applies scoped launch authorization to tool calls in agent workflows", async () => {
     const executeAgentTurn = vi.fn().mockResolvedValueOnce({
       type: "tool-calls",

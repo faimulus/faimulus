@@ -453,6 +453,9 @@ export class AsyncRunService {
         output: envelope.output,
         route: envelopeRoute(envelope),
         durationMs: envelope.metadata?.durationMs,
+        ...(typeof envelope.metadata?.creditsUsed === "number"
+          ? { metadata: { creditsUsed: envelope.metadata.creditsUsed } }
+          : {}),
         error: envelope.status === "failure" ? envelope.error : undefined,
       },
     );
@@ -590,6 +593,13 @@ export class AsyncRunService {
                   output: envelope.output,
                   route: envelopeRoute(envelope),
                   durationMs: envelope.metadata?.durationMs,
+                  ...(typeof envelope.metadata?.creditsUsed === "number"
+                    ? {
+                        metadata: {
+                          creditsUsed: envelope.metadata.creditsUsed,
+                        },
+                      }
+                    : {}),
                   error:
                     envelope.status === "failure" ? envelope.error : undefined,
                 },

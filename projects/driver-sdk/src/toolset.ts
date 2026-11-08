@@ -78,6 +78,7 @@ export interface AgentTurnRequest {
   messages: readonly AgentMessage[];
   tools: readonly AgentTool[];
   signal?: AbortSignal;
+  onUsage?: (usage: AiUsage) => void;
 }
 
 export type AgentTurnResult =

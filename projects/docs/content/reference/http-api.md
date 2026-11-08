@@ -16,6 +16,22 @@ All error responses use `{ "error": { "code": string, "message": string, "reques
 
 `workflowId` selects the effective discovered workflow after workspace source priorities are applied. Filesystem paths are not accepted by the run API. A public run includes timestamps, result/error, continuation, callback delivery state, node states, and status URL.
 
+Async run `nodeStates` are keyed by workflow node ID. When an `agent-request` provider reports `creditsUsed`, that value appears in the node snapshot's `metadata.creditsUsed`; it is omitted when usage is unavailable. The workflow aggregate remains in `result.metadata.creditsUsed`.
+
+```json
+{
+  "nodeStates": {
+    "agent-node-id": {
+      "state": "completed",
+      "metadata": { "creditsUsed": 1.25 }
+    }
+  },
+  "result": {
+    "metadata": { "creditsUsed": 1.25 }
+  }
+}
+```
+
 Layered workspace descriptors and registry records include `origin: { sourceId, readonly }`. This provenance appears on webhook and schedulable-workflow descriptors, channel workflow descriptors, workspace-loaded driver descriptors, AI models, memories, and toolsets. Programmatically registered drivers may omit it.
 
 Async debug runs move in `paused`/`running` transitions and only advance after `POST /api/runs/:id/continue`.

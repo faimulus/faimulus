@@ -1,7 +1,11 @@
 import { z } from "zod";
 import { AI_MODEL_ROLE_PATTERN } from "../../ai/catalog";
 import { AI_MODEL_ROLES } from "../../ai/contracts";
-import { isAgentCapableModel, type AgentMessage } from "../../ai/contracts";
+import {
+  isAgentCapableModel,
+  type AgentMessage,
+  type AiUsage,
+} from "../../ai/contracts";
 import type {
   NodeExecutionEnvelope,
   WorkflowNodeBase,
@@ -9,7 +13,7 @@ import type {
   WorkflowDocument,
 } from "../../workflow/contracts";
 import type { NodeTypeDefinition } from "../registry";
-import { commonNodeSchema, failure } from "../common";
+import { commonNodeSchema, failure, failureFromError } from "../common";
 import { loadPrompt, promptSchema } from "../ai-shared";
 
 /**
@@ -63,12 +67,27 @@ export const agentRequestNodeDefinition: NodeTypeDefinition<AgentRequestNodeDef>
           `Model role '${role}' does not support agent turns`,
         );
       const messages = agentMessages(node, input, context, runtime!.workflow);
-      const turn = await model.executeAgentTurn({
-        nodeId: node.id,
-        modelRole: role,
-        messages,
-        tools: context.tools,
-      });
+      let reportedUsage: AiUsage | undefined;
+      let turn: Awaited<ReturnType<typeof model.executeAgentTurn>>;
+      try {
+        turn = await model.executeAgentTurn({
+          nodeId: node.id,
+          modelRole: role,
+          messages,
+          tools: context.tools,
+          onUsage: (usage) => (reportedUsage = usage),
+        });
+      } catch (error) {
+        return {
+          ...failureFromError(
+            error,
+            "AI_MODEL_EXECUTION_FAILED",
+            "The AI model request failed.",
+          ),
+          metadata: reportedUsage ? { ...reportedUsage } : undefined,
+        };
+      }
+      const usage = turn.usage ?? reportedUsage;
       let envelope: Extract<NodeExecutionEnvelope, { status: "success" }>;
       if (turn.type === "final")
         envelope = {
@@ -88,10 +107,13 @@ export const agentRequestNodeDefinition: NodeTypeDefinition<AgentRequestNodeDef>
           },
         };
       else if (turn.calls.length !== 1)
-        return failure(
-          "AGENT_TOOL_CALL_INVALID",
-          "agent-request requires exactly one tool call per turn",
-        );
+        return {
+          ...failure(
+            "AGENT_TOOL_CALL_INVALID",
+            "agent-request requires exactly one tool call per turn",
+          ),
+          metadata: usage ? { ...usage } : undefined,
+        };
       else
         envelope = {
           status: "success" as const,
@@ -102,7 +124,7 @@ export const agentRequestNodeDefinition: NodeTypeDefinition<AgentRequestNodeDef>
             callId: turn.calls[0].id,
           },
         };
-      envelope.metadata = { ...turn.usage };
+      if (usage) envelope.metadata = { ...usage };
       return envelope;
     },
   };
