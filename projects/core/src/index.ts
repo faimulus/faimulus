@@ -11,6 +11,7 @@ export {
   discoverWorkflows,
   discoverWorkspaceWorkflows,
   createWorkflowCatalog,
+  loadWorkflowManifest,
 } from "./workflow/manifest";
 export type {
   DiscoveredWorkflow,
