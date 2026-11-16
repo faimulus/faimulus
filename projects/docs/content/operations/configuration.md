@@ -4,28 +4,29 @@ Values below are environment variables unless noted. Empty optional secrets disa
 
 ## Server
 
-| Variable                           | Default                        | Purpose                                                                                                                   |
-| ---------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| `HOST`                             | `127.0.0.1`                    | Listen address; Compose uses `0.0.0.0`                                                                                    |
-| `PORT`                             | `3000`                         | Listen port                                                                                                               |
-| `LOG_LEVEL`                        | `info`                         | Fastify and workflow log level                                                                                            |
-| `WORKSPACE_SOURCES`                | current directory source       | JSON array of `{ id, path, priority, readonly, writeTarget? }` workspace sources                                          |
-| `WORKSPACE_DISCOVERY_MODE`         | `strict`                       | `strict` fails startup for invalid workflows/drivers; `degraded` skips invalid packages and reports them through `/ready` |
-| `RUN_DATA_DIR`                     | current directory `data`       | Default directory for SQLite files and generated driver dependency caches                                                 |
-| `ASYNC_RUN_CONCURRENCY`            | `1`                            | Maximum simultaneous durable runs                                                                                         |
-| `ASYNC_RUN_RETENTION_DAYS`         | `7`                            | Retention period for terminal run records                                                                                 |
-| `ASYNC_CALLBACK_ALLOWED_HOSTS`     | empty                          | Comma-separated exact or wildcard HTTPS callback hosts                                                                    |
-| `ASYNC_CALLBACK_SECRET`            | empty                          | Completion callback HMAC secret                                                                                           |
-| `WORKFLOW_RUNNERS`                 | empty                          | JSON array of authenticated remote runner definitions                                                                     |
-| `TRUSTED_IDENTITY_HEADER`          | empty                          | Identity header accepted only from a trusted reverse proxy                                                                |
-| `APPLICATION_API_KEY`              | required outside tests         | Bearer token for application API and webhook execution requests                                                           |
-| `CHANNEL_ID`                       | `channel-host`                 | Local channel runtime identity                                                                                            |
-| `CHANNEL_SECRET`                   | development placeholder        | Channel-host API and callback HMAC secret; at least 16 characters when channels are enabled                               |
-| `CHANNEL_SECRET_KEY`               | unset                          | Base64-encoded 32-byte key that enables the default encrypted channel store                                               |
-| `CHANNEL_DATA_FILE`                | `RUN_DATA_DIR/channels.sqlite` | Channel instance and encrypted credential database                                                                        |
-| `CHANNEL_DATA_DIR`                 | `RUN_DATA_DIR/channels`        | Per-instance channel driver data                                                                                          |
-| `CHANNEL_INTEGRATIONS`             | `[]`                           | JSON array of fixed `{ id, secret, callbackUrl }` integration definitions                                                 |
-| `WORKSPACE_DRIVER_DEPENDENCY_ROOT` | automatic cache                | Explicit preinstalled dependency tree; bypasses automatic locked dependency installation                                  |
+| Variable                           | Default                        | Purpose                                                                                                                                 |
+| ---------------------------------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `HOST`                             | `127.0.0.1`                    | Listen address; Compose uses `0.0.0.0`                                                                                                  |
+| `PORT`                             | `3000`                         | Listen port                                                                                                                             |
+| `LOG_LEVEL`                        | `info`                         | Fastify and workflow log level                                                                                                          |
+| `LOG_DIAGNOSTICS`                  | `false`                        | Set to `true` to include workflow node diagnostic messages in failure logs; diagnostics may contain expression text or sensitive values |
+| `WORKSPACE_SOURCES`                | current directory source       | JSON array of `{ id, path, priority, readonly, writeTarget? }` workspace sources                                                        |
+| `WORKSPACE_DISCOVERY_MODE`         | `strict`                       | `strict` fails startup for invalid workflows/drivers; `degraded` skips invalid packages and reports them through `/ready`               |
+| `RUN_DATA_DIR`                     | current directory `data`       | Default directory for SQLite files and generated driver dependency caches                                                               |
+| `ASYNC_RUN_CONCURRENCY`            | `1`                            | Maximum simultaneous durable runs                                                                                                       |
+| `ASYNC_RUN_RETENTION_DAYS`         | `7`                            | Retention period for terminal run records                                                                                               |
+| `ASYNC_CALLBACK_ALLOWED_HOSTS`     | empty                          | Comma-separated exact or wildcard HTTPS callback hosts                                                                                  |
+| `ASYNC_CALLBACK_SECRET`            | empty                          | Completion callback HMAC secret                                                                                                         |
+| `WORKFLOW_RUNNERS`                 | empty                          | JSON array of authenticated remote runner definitions                                                                                   |
+| `TRUSTED_IDENTITY_HEADER`          | empty                          | Identity header accepted only from a trusted reverse proxy                                                                              |
+| `APPLICATION_API_KEY`              | required outside tests         | Bearer token for application API and webhook execution requests                                                                         |
+| `CHANNEL_ID`                       | `channel-host`                 | Local channel runtime identity                                                                                                          |
+| `CHANNEL_SECRET`                   | development placeholder        | Channel-host API and callback HMAC secret; at least 16 characters when channels are enabled                                             |
+| `CHANNEL_SECRET_KEY`               | unset                          | Base64-encoded 32-byte key that enables the default encrypted channel store                                                             |
+| `CHANNEL_DATA_FILE`                | `RUN_DATA_DIR/channels.sqlite` | Channel instance and encrypted credential database                                                                                      |
+| `CHANNEL_DATA_DIR`                 | `RUN_DATA_DIR/channels`        | Per-instance channel driver data                                                                                                        |
+| `CHANNEL_INTEGRATIONS`             | `[]`                           | JSON array of fixed `{ id, secret, callbackUrl }` integration definitions                                                               |
+| `WORKSPACE_DRIVER_DEPENDENCY_ROOT` | automatic cache                | Explicit preinstalled dependency tree; bypasses automatic locked dependency installation                                                |
 
 `NODE_ENV=test` selects in-memory databases, silent logging, and a test API key in server test paths. Workflow HTTP secret names and `${NAME}` references in workspace configuration resolve from the server environment. These names are application-defined rather than dedicated server settings. The stock workspace does not require any workflow or AI-provider secrets because its provider and model registries are empty.
 

@@ -2,7 +2,7 @@
 
 ## Start with correlation
 
-Every server response includes `x-request-id`. Search structured server logs for that value. Set `LOG_LEVEL=debug` temporarily for node transitions, channel routing, and dependency diagnosis; return to `info` after investigation.
+Every server response includes `x-request-id`. Search structured server logs for that value. Set `LOG_LEVEL=debug` temporarily for node transitions, channel routing, and dependency diagnosis; return to `info` after investigation. For workflow node failures, set `LOG_DIAGNOSTICS=true` to add the underlying diagnostic message to failure logs. Restart the server after changing either setting. Diagnostic messages can contain expression text or sensitive values, so disable this setting after investigation and handle affected logs accordingly.
 
 ## Startup fails
 

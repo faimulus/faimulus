@@ -51,4 +51,88 @@ describe("execution logging", () => {
       "must-not-be-logged",
     );
   });
+
+  it("omits failure diagnostics by default", () => {
+    const warn = vi.fn();
+    const log: RuntimeLogger = {
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn,
+      error: vi.fn(),
+      child: () => log,
+    };
+    const workflow = {
+      start: "node",
+      nodes: [{ id: "node", type: "script" }],
+      connections: [],
+    } as unknown as WorkflowDocument;
+
+    workflowHooks(log, workflow).onNodeEnd("node", {
+      status: "failure",
+      error: {
+        code: "EXPRESSION_EVALUATION_FAILED",
+        message: "Node input could not be evaluated.",
+        diagnosticMessage: "Failed to evaluate expression '$flow.input.x'",
+      },
+    });
+
+    expect(warn).toHaveBeenCalledWith(
+      expect.not.objectContaining({ diagnosticMessage: expect.anything() }),
+      "workflow node failed",
+    );
+  });
+
+  it("includes failure diagnostics only when enabled and present", () => {
+    const warn = vi.fn();
+    const debug = vi.fn();
+    const log: RuntimeLogger = {
+      debug,
+      info: vi.fn(),
+      warn,
+      error: vi.fn(),
+      child: () => log,
+    };
+    const workflow = {
+      start: "node",
+      nodes: [{ id: "node", type: "script" }],
+      connections: [],
+    } as unknown as WorkflowDocument;
+    const hooks = workflowHooks(log, workflow, { includeDiagnostics: true });
+
+    hooks.onNodeEnd("node", {
+      status: "failure",
+      error: {
+        code: "EXPRESSION_EVALUATION_FAILED",
+        message: "Node input could not be evaluated.",
+        diagnosticMessage: "Failed to evaluate expression '$flow.input.x'",
+      },
+    });
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        diagnosticMessage: "Failed to evaluate expression '$flow.input.x'",
+      }),
+      "workflow node failed",
+    );
+
+    hooks.onNodeEnd("node", {
+      status: "failure",
+      error: {
+        code: "NODE_FAILED",
+        message: "Node failed.",
+      },
+    });
+    expect(warn).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ diagnosticMessage: expect.anything() }),
+      "workflow node failed",
+    );
+
+    hooks.onNodeEnd("node", {
+      status: "success",
+      output: { ok: true },
+    });
+    expect(debug).toHaveBeenCalledWith(
+      expect.not.objectContaining({ diagnosticMessage: expect.anything() }),
+      "workflow node completed",
+    );
+  });
 });

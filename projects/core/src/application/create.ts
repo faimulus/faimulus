@@ -321,6 +321,7 @@ export async function createFaimulusApplication(
       !options.secretResolver &&
       !options.httpPolicy &&
       !options.httpTransport,
+    includeWorkflowDiagnostics: environment["LOG_DIAGNOSTICS"] === "true",
   });
   const applicationEvents = new ApplicationEventJournal(
     applicationEventStore,

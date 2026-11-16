@@ -191,6 +191,7 @@ export interface WorkflowExecutionServiceOptions {
   httpTransport?: HttpTransport;
   externalExecutionBroker: ExternalExecutionBroker;
   remoteExecutionEnabled: boolean;
+  includeWorkflowDiagnostics?: boolean;
 }
 
 /** Coordinates the workflow execution lifecycle and operations. */
@@ -238,7 +239,9 @@ export class WorkflowExecutionService {
       memoryCatalog: this.dependencies.memoryCatalog,
       sessionId,
       workflowCatalog: this.dependencies.workflowCatalog,
-      ...workflowHooks(log, workflow),
+      ...workflowHooks(log, workflow, {
+        includeDiagnostics: this.dependencies.includeWorkflowDiagnostics,
+      }),
       secretResolver: this.dependencies.secretResolver,
       httpPolicy: this.dependencies.httpPolicy,
       httpTransport: this.dependencies.httpTransport,

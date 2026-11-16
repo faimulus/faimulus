@@ -59,7 +59,11 @@ export function logWorkflowStart(
 }
 
 /** Creates node lifecycle hooks that emit consistent structured execution logs. */
-export function workflowHooks(log: RuntimeLogger, workflow: WorkflowDocument) {
+export function workflowHooks(
+  log: RuntimeLogger,
+  workflow: WorkflowDocument,
+  options: { includeDiagnostics?: boolean } = {},
+) {
   const nodeTypes = new Map(workflow.nodes.map((node) => [node.id, node.type]));
   return {
     onNodeStart(nodeId: string): void {
@@ -80,6 +84,11 @@ export function workflowHooks(log: RuntimeLogger, workflow: WorkflowDocument) {
         executor: envelope.metadata?.executor,
         errorCode: envelopeErrorCode(envelope),
         errorMessage: envelopeErrorMessage(envelope),
+        ...(options.includeDiagnostics &&
+        envelope.status === "failure" &&
+        envelope.error.diagnosticMessage !== undefined
+          ? { diagnosticMessage: envelope.error.diagnosticMessage }
+          : {}),
       };
       if (envelope.status === "failure")
         log.warn(payload, "workflow node failed");
