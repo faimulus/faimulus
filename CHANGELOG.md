@@ -15,6 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- Preserved the secret resolver and HTTP policy and transport when resuming workflows, allowing HTTP request nodes after an interaction checkpoint to use their configured authentication and network settings.
 - Preserved parallel branches and joins in acyclic workflows containing agent, tool, interaction, or nested workflow nodes, including suspension and resume without repeating completed requests.
 
 ## [0.2.0] - 2026-08-31
