@@ -11,10 +11,13 @@ All error responses use `{ "error": { "code": string, "message": string, "reques
 | `POST` | `/api/runs`              | Execute `{ workflowId, input?, authorizationToken?, sessionId? }` synchronously     |
 | `POST` | `/api/runs/async`        | Add `debug?`, `callbackUrl?`, and `interactionRequest?`; returns `202` and location |
 | `GET`  | `/api/runs/:id`          | Public durable run; `202` while active, `200` terminal, `404` missing               |
+| `GET`  | `/api/runs/:id/export`   | Download a redacted run bundle as JSON or ZIP while the run is retained             |
 | `POST` | `/api/runs/:id/continue` | Advance a paused debug run                                                          |
 | `POST` | `/api/runs/:id/cancel`   | Cancel queued, active, paused, or suspended work                                    |
 
 `workflowId` selects the effective discovered workflow after workspace source priorities are applied. Filesystem paths are not accepted by the run API. A public run includes timestamps, result/error, continuation, callback delivery state, node states, and status URL.
+
+`GET /api/runs/:id/export?format=json|zip` defaults to JSON. It includes the run input, result/error, node states, ordered run events, available workflow definition, and uploaded-file metadata. ZIP exports include file bytes persisted with the run. Secret-like fields and workflow-declared password inputs are redacted. Queued and running runs return `409`; successful, failed, cancelled, paused, and suspended runs can be exported. Run exports are generated from retained run records and expire with them.
 
 Async run `nodeStates` are keyed by workflow node ID. When an `agent-request` provider reports `creditsUsed`, that value appears in the node snapshot's `metadata.creditsUsed`; it is omitted when usage is unavailable. The workflow aggregate remains in `result.metadata.creditsUsed`.
 
@@ -38,15 +41,18 @@ Async debug runs move in `paused`/`running` transitions and only advance after `
 
 ## Webhooks
 
-| Method | Path                         | Result                                    |
-| ------ | ---------------------------- | ----------------------------------------- |
-| `GET`  | `/api/webhooks`              | Manifest-derived webhook descriptors      |
-| `GET`  | `/api/webhooks/:id/workflow` | Return the workflow graph                 |
-| `GET`  | `/api/webhooks/:id/runs`     | Active runs for that workflow             |
-| `POST` | `/api/webhooks/:id`          | Manifest-selected sync or async execution |
-| `POST` | `/api/webhooks/:id/async`    | Optional additional async endpoint        |
+| Method | Path                             | Result                                        |
+| ------ | -------------------------------- | --------------------------------------------- |
+| `GET`  | `/api/webhooks`                  | Manifest-derived webhook descriptors          |
+| `GET`  | `/api/webhooks/:id/workflow`     | Return the workflow graph                     |
+| `GET`  | `/api/webhooks/:id/runs`         | Active runs for that workflow                 |
+| `GET`  | `/api/webhooks/:id/runs/history` | Authenticated, paginated terminal run history |
+| `POST` | `/api/webhooks/:id`              | Manifest-selected sync or async execution     |
+| `POST` | `/api/webhooks/:id/async`        | Optional additional async endpoint            |
 
 Request shape is manifest-specific JSON or multipart form data. Async acceptance returns `{ runId, status, statusUrl }` with `202` and `Location`.
+
+Terminal run history requires `Authorization: Bearer <api-key>` and accepts optional `limit` (1–500, default 100) and opaque `cursor` query parameters. It returns `{ runs, nextCursor }`; use the next cursor until it is `null`.
 
 Example multipart request:
 

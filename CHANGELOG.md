@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Added redacted JSON and ZIP exports for durable runs, plus authenticated cursor-paginated terminal webhook run history.
 - Added opt-in workflow failure diagnostics in structured logs with `LOG_DIAGNOSTICS=true`.
 - Added provider-reported AI credit usage to each `agent-request` node in async run snapshots while preserving the run-level aggregate.
 - Added runtime workflow reload through `application.workflows.reload()` and the protected `POST /api/workflows/reload` endpoint. Reloads replace workflows atomically, and active runs keep their current workflow snapshot.

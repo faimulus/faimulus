@@ -71,6 +71,7 @@ export type {
   RunNodeSnapshot,
   AsyncRunRecord,
   RunEvent,
+  RunHistoryCursor,
   CreateAsyncRun,
   InteractionRequestRecord,
   RunStore,

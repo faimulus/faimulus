@@ -11,6 +11,7 @@ import type {
   CreateAsyncRun,
   InteractionRequestRecord,
   RunEvent,
+  RunHistoryCursor,
   RunStore,
 } from "../model";
 import {
@@ -60,6 +61,19 @@ export class SqliteRunStore implements RunStore, WorkflowCheckpointStore {
     workflowReference: string,
   ): Promise<AsyncRunRecord[]> {
     return this.runs.findActiveByWorkflowReference(workflowReference);
+  }
+
+  /** Finds terminal runs for all runtime snapshots of a workflow. */
+  findTerminalByWorkflowReferencePrefix(
+    workflowReferencePrefix: string,
+    limit: number,
+    before?: RunHistoryCursor,
+  ): Promise<AsyncRunRecord[]> {
+    return this.runs.findTerminalByWorkflowReferencePrefix(
+      workflowReferencePrefix,
+      limit,
+      before,
+    );
   }
 
   /** Finds an entry in the SQLite run store by active by schedule ID. */

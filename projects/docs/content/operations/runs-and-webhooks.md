@@ -10,11 +10,15 @@
 
 Async statuses are `queued`, `running`, `paused`, `suspended`, `cancelled`, `success`, and `failure`. Debug runs execute one node at a time and pause for `POST /api/runs/:id/continue`. Cancel with `POST /api/runs/:id/cancel`.
 
+Download a retained run directly by ID with `GET /api/runs/:id/export?format=json|zip` (`json` is the default). Failed-run exports include the persisted failure, node states, run input, ordered event history, and available workflow definition. ZIP exports include uploaded-file bytes stored in the run. Secret-like values and workflow-declared password inputs are redacted. Exports are generated on demand and are available for the configured async run retention period.
+
 See [Debug runs](./debugging) for request examples and pause/resume behavior.
 
 ## Manifest webhooks
 
 `GET /api/webhooks` lists discovered workflows that declare a webhook. Each gets `/api/webhooks/<id>` and, when enabled, `/api/webhooks/<id>/async`. JSON requests reserve `debug` and `callbackUrl` as execution controls. Single-file and mixed multipart requests validate configured field, count, byte, total-size, and MIME rules, then pass base64 file data to the workflow. Mixed multipart requests may combine typed text fields with repeated file fields.
+
+`GET /api/webhooks/:id/runs` lists active runs. Faimy and other trusted archive clients can use `GET /api/webhooks/:id/runs/history?limit=100&cursor=...` to page through retained terminal runs. This history endpoint requires a valid application API key and returns `{ runs, nextCursor }`; `nextCursor` is `null` at the end.
 
 Both synchronous and asynchronous webhook execution calls require an application API key:
 

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createHmac } from "node:crypto";
+import { inflateRawSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AsyncDispatcher,
@@ -126,6 +127,24 @@ async function awaitTerminal(
   throw new Error("run did not finish");
 }
 
+function readZipEntries(value: Buffer): Map<string, Buffer> {
+  const entries = new Map<string, Buffer>();
+  let offset = 0;
+  while (value.readUInt32LE(offset) === 0x04034b50) {
+    const method = value.readUInt16LE(offset + 8);
+    const compressedSize = value.readUInt32LE(offset + 18);
+    const nameLength = value.readUInt16LE(offset + 26);
+    const extraLength = value.readUInt16LE(offset + 28);
+    const nameStart = offset + 30;
+    const name = value.toString("utf8", nameStart, nameStart + nameLength);
+    const dataStart = nameStart + nameLength + extraLength;
+    const data = value.subarray(dataStart, dataStart + compressedSize);
+    entries.set(name, method === 8 ? inflateRawSync(data) : Buffer.from(data));
+    offset = dataStart + compressedSize;
+  }
+  return entries;
+}
+
 async function awaitPauseAt(
   app: Awaited<ReturnType<typeof buildApp>>,
   runId: string,
@@ -218,6 +237,120 @@ describe("durable asynchronous runs", () => {
     });
     expect(synchronous.statusCode).toBe(200);
     expect(synchronous.json().finalEnvelope.output).toBe(5);
+  });
+
+  it("exports failed run inputs, node failures, and ordered events with secret redaction", async () => {
+    const root = await fs.mkdtemp(
+      path.join(os.tmpdir(), "faimulus-export-failure-"),
+    );
+    directories.push(root);
+    await fs.writeFile(
+      path.join(root, "flow.yaml"),
+      `start: broken
+nodes:
+  - id: broken
+    type: script
+    input:
+      value: { expr: flow.input.value }
+    script:
+      source:
+        content: "export async function main(value) { throw new Error('expected failure'); }"
+connections: []
+`,
+      "utf8",
+    );
+    const app = await buildApp({ workflowRoot: root });
+    apps.push(app);
+    const accepted = await app.inject({
+      method: "POST",
+      url: "/api/runs/async",
+      payload: {
+        workflowId: "flow",
+        input: { value: "bank statement", password: "private-value" },
+      },
+    });
+    const runId = accepted.json().runId as string;
+    const completed = await awaitTerminal(app, accepted.json().statusUrl);
+    expect(completed.json().status).toBe("failure");
+
+    const response = await app.inject({
+      method: "GET",
+      url: `/api/runs/${runId}/export?format=json`,
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["content-type"]).toContain("application/json");
+    expect(response.headers["content-disposition"]).toContain(`${runId}.json`);
+    expect(response.json()).toMatchObject({
+      schemaVersion: 1,
+      runId,
+      run: {
+        status: "failure",
+        nodeStates: { broken: { state: "failed" } },
+      },
+      inputs: { password: "[REDACTED]", value: "bank statement" },
+      coverage: {
+        inputs: { available: true },
+        eventHistory: { available: true },
+      },
+    });
+    expect(
+      response
+        .json()
+        .events.some((event: { type: string }) => event.type === "node.failed"),
+    ).toBe(true);
+    expect(response.body).not.toContain("private-value");
+  });
+
+  it("exports run-owned file bytes in ZIP and rejects active or missing runs", async () => {
+    const app = await buildApp({ workflowRoot: await rootWithEcho() });
+    apps.push(app);
+    const fileBytes = Buffer.from("statement text", "utf8");
+    const accepted = await app.inject({
+      method: "POST",
+      url: "/api/runs/async",
+      payload: {
+        workflowId: "flow",
+        input: {
+          document: {
+            filename: "statement.txt",
+            mimeType: "text/plain",
+            size: fileBytes.length,
+            data: fileBytes.toString("base64"),
+          },
+        },
+      },
+    });
+    const runId = accepted.json().runId as string;
+    await awaitTerminal(app, accepted.json().statusUrl);
+    const zip = await app.inject({
+      method: "GET",
+      url: `/api/runs/${runId}/export?format=zip`,
+    });
+    const entries = readZipEntries(zip.rawPayload);
+
+    expect(zip.statusCode).toBe(200);
+    expect(zip.headers["content-type"]).toContain("application/zip");
+    expect(entries.get("run.json")?.toString("utf8")).toContain(
+      "statement.txt",
+    );
+    expect(entries.get("inputs/statement.txt")).toEqual(fileBytes);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/api/runs/missing/export?format=json",
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/api/runs/${runId}/export?format=tar`,
+        })
+      ).statusCode,
+    ).toBe(400);
   });
 
   it("returns per-agent credits in node snapshots and keeps the run aggregate", async () => {

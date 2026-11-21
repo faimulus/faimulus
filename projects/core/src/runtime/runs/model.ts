@@ -89,6 +89,12 @@ export interface RunEvent {
   payload: Record<string, unknown>;
 }
 
+/** Cursor used to page through retained terminal workflow runs. */
+export interface RunHistoryCursor {
+  createdAt: string;
+  runId: string;
+}
+
 /** Data contract describing create async run. */
 export interface CreateAsyncRun {
   id?: string;
@@ -146,6 +152,11 @@ export interface RunStore {
   find(id: string): Promise<AsyncRunRecord | undefined>;
   findActiveByWorkflowReference(
     workflowReference: string,
+  ): Promise<AsyncRunRecord[]>;
+  findTerminalByWorkflowReferencePrefix(
+    workflowReferencePrefix: string,
+    limit: number,
+    before?: RunHistoryCursor,
   ): Promise<AsyncRunRecord[]>;
   findActiveByScheduleId(scheduleId: string): Promise<AsyncRunRecord[]>;
   findByContinuation(id: string): Promise<AsyncRunRecord | undefined>;

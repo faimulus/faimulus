@@ -17,11 +17,14 @@ import {
   type DiscoveredWorkflow,
   type InteractionRequestSettings,
   workflowReferenceKey,
+  parseWorkflowReferenceKey,
 } from "@faimulus/core";
 import type { FastifyInstance } from "fastify";
 import { errorBody } from "../../http/errors";
 import { trustedProxyPrincipal } from "../authorization/http";
 import { LaunchAuthorizationTokens } from "../authorization/tokens";
+import { exportRun } from "./export";
+import { workflowGraphDescriptor } from "../../communication/webhooks/descriptors";
 
 interface RunRequestBody {
   workflowId: string;
@@ -230,6 +233,104 @@ export function registerRunRoutes(
             includeDiagnostics: process.env.NODE_ENV !== "production",
           }),
         );
+    },
+  );
+
+  app.get<{
+    Params: { id: string };
+    Querystring: { format?: string };
+  }>(
+    "/api/runs/:id/export",
+    {
+      schema: {
+        querystring: {
+          type: "object",
+          additionalProperties: false,
+          properties: { format: { type: "string", enum: ["json", "zip"] } },
+        },
+      },
+    },
+    async (request, reply) => {
+      const run = await store.find(request.params.id);
+      if (!run)
+        return reply
+          .status(404)
+          .send(errorBody("RUN_NOT_FOUND", "Workflow run was not found."));
+      if (
+        !["success", "failure", "cancelled", "paused", "suspended"].includes(
+          run.status,
+        )
+      )
+        return reply
+          .status(409)
+          .send(
+            errorBody(
+              "RUN_NOT_EXPORTABLE",
+              "Only completed, paused, or suspended workflow runs can be exported.",
+            ),
+          );
+
+      const format = (request.query.format ?? "json") as "json" | "zip";
+      const parsedReference = parseWorkflowReferenceKey(run.workflowReference);
+      const exactWorkflow = dependencies
+        .workflows()
+        .find(
+          (workflow) =>
+            workflowReferenceKey(workflow) === run.workflowReference,
+        );
+      const currentWorkflow =
+        exactWorkflow ??
+        (parsedReference
+          ? dependencies
+              .workflows()
+              .find(
+                (workflow) =>
+                  workflow.origin.sourceId === parsedReference.sourceId &&
+                  workflow.manifest.id === parsedReference.workflowId &&
+                  workflow.sourceRelativeFlowPath ===
+                    parsedReference.sourceRelativeFlowPath,
+              )
+          : undefined);
+      const workflowSource = exactWorkflow
+        ? "run"
+        : currentWorkflow
+          ? "current-at-export"
+          : "unavailable";
+      const webhook = currentWorkflow?.manifest.webhook;
+      const definition = currentWorkflow
+        ? webhook
+          ? workflowGraphDescriptor(
+              currentWorkflow.manifest.id,
+              currentWorkflow.workflow,
+              webhook.request,
+              {},
+            )
+          : currentWorkflow.workflow
+        : null;
+      const requestFields =
+        webhook && webhook.request.type !== "multipart-file"
+          ? (webhook.request.inputSchema?.fields ?? [])
+          : [];
+      const artifact = exportRun(
+        run,
+        await store.events(run.id),
+        {
+          source: workflowSource,
+          definition,
+          passwordInputNames: requestFields
+            .filter((field) => field.type === "password")
+            .map((field) => field.name),
+        },
+        format,
+        process.env.NODE_ENV !== "production",
+      );
+      return reply
+        .type(artifact.contentType)
+        .header(
+          "content-disposition",
+          `attachment; filename=\"${artifact.filename}\"`,
+        )
+        .send(artifact.body);
     },
   );
 

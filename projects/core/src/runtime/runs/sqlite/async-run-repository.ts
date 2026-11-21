@@ -9,6 +9,7 @@ import type {
   CallbackStatus,
   CreateAsyncRun,
   InteractionRequestRecord,
+  RunHistoryCursor,
 } from "../model";
 import { DEFAULT_INTERACTION_REQUEST_SETTINGS } from "../interaction-settings";
 import { SqliteRunEventRepository } from "./run-event-repository";
@@ -133,6 +134,31 @@ export class SqliteAsyncRunRepository {
         ORDER BY created_at DESC, id DESC`,
       )
       .all(workflowReference) as unknown as RunRow[];
+    return rows.map((row) => this.fromRow(row));
+  }
+
+  /** Finds a page of retained terminal runs for a source-qualified workflow ID. */
+  async findTerminalByWorkflowReferencePrefix(
+    workflowReferencePrefix: string,
+    limit: number,
+    before?: RunHistoryCursor,
+  ): Promise<AsyncRunRecord[]> {
+    const prefix = `${workflowReferencePrefix.replace(/[\\%_]/g, "\\$&")}%`;
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM async_runs WHERE flow_path LIKE ? ESCAPE '\\'
+        AND status IN ('success','failure','cancelled')
+        AND (? IS NULL OR created_at < ? OR (created_at = ? AND id < ?))
+        ORDER BY created_at DESC, id DESC LIMIT ?`,
+      )
+      .all(
+        prefix,
+        before?.createdAt ?? null,
+        before?.createdAt ?? null,
+        before?.createdAt ?? null,
+        before?.runId ?? null,
+        Math.max(1, Math.min(Math.trunc(limit), 501)),
+      ) as unknown as RunRow[];
     return rows.map((row) => this.fromRow(row));
   }
 
