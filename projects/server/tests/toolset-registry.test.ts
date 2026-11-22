@@ -2,8 +2,13 @@ import http from "node:http";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { AiModelCatalog } from "@faimulus/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  AiModelCatalog,
+  createExecutionToolsetCatalog,
+  ToolsetCatalog,
+  type ToolsetRegistryStore,
+} from "@faimulus/core";
 import { buildApp } from "./test-app";
 
 const temporaryDirectories: string[] = [];
@@ -268,4 +273,248 @@ permissions:
     delete process.env.FILESYSTEM_MCP_API_SECRET;
     await app.close();
   });
+
+  it("uses the trusted user's OAuth token for a declared MCP capability", async () => {
+    const accessToken = vi.fn(async () => "oauth-user-token");
+    const endpointUrl = await startFakeHttpMcpServer("oauth-user-token");
+    const registryStore = {
+      list: async () => [
+        {
+          name: "evernote",
+          label: "Evernote",
+          enabled: true,
+          provider: {
+            type: "mcp-streamable-http" as const,
+            endpointUrl,
+            auth: {
+              type: "oauth2" as const,
+              dynamicClientRegistration: true,
+            },
+          },
+          origin: { sourceId: "application", readonly: false },
+        },
+      ],
+      get: async () => undefined,
+      listPolicies: async () => [],
+      close: () => undefined,
+    } satisfies ToolsetRegistryStore;
+
+    const executionCatalog = await createExecutionToolsetCatalog(
+      new ToolsetCatalog(),
+      registryStore,
+      {
+        permissions: [{ id: "search-notes", tool: "evernote/search_notes" }],
+        authorization: {
+          trigger: "webhook",
+          principal: { id: "faimy-user-42", type: "user" },
+          grants: [],
+          issuedAt: new Date().toISOString(),
+        },
+      },
+      { accessToken },
+    );
+
+    try {
+      expect(executionCatalog.definitions[0]?.headers).toEqual({
+        Authorization: "Bearer oauth-user-token",
+      });
+      expect(
+        await executionCatalog.catalog.get("evernote").listTools(),
+      ).toEqual([{ name: "fs_info", description: "Return metadata" }]);
+      expect(accessToken).toHaveBeenCalledWith("evernote", "faimy-user-42");
+    } finally {
+      await executionCatalog.close();
+    }
+  });
+
+  it("skips unneeded OAuth toolsets and defers a missing user connection", async () => {
+    const accessToken = vi.fn(async () => undefined);
+    const endpointUrl = "https://example.invalid/mcp";
+    const registryStore = {
+      list: async () => [
+        {
+          name: "evernote",
+          label: "Evernote",
+          enabled: true,
+          provider: {
+            type: "mcp-streamable-http" as const,
+            endpointUrl,
+            auth: {
+              type: "oauth2" as const,
+              dynamicClientRegistration: true,
+            },
+          },
+          origin: { sourceId: "application", readonly: false },
+        },
+      ],
+      get: async () => undefined,
+      listPolicies: async () => [],
+      close: () => undefined,
+    } satisfies ToolsetRegistryStore;
+
+    const skipped = await createExecutionToolsetCatalog(
+      new ToolsetCatalog(),
+      registryStore,
+      { permissions: [] },
+      { accessToken },
+    );
+    expect(skipped.catalog.has("evernote")).toBe(false);
+    expect(accessToken).not.toHaveBeenCalled();
+
+    const deferred = await createExecutionToolsetCatalog(
+      new ToolsetCatalog(),
+      registryStore,
+      {
+        permissions: [{ id: "search-notes", tool: "evernote/search_notes" }],
+        authorization: {
+          trigger: "webhook",
+          principal: { id: "faimy-user-42", type: "user" },
+          grants: [],
+          issuedAt: new Date().toISOString(),
+        },
+      },
+      { accessToken },
+    );
+    try {
+      expect(deferred.catalog.has("evernote")).toBe(true);
+      expect(await deferred.catalog.get("evernote").listTools()).toEqual([
+        { name: "search_notes", inputSchema: undefined },
+      ]);
+      await expect(
+        deferred.catalog.get("evernote").callTool({
+          name: "search_notes",
+          arguments: { query: "plan" },
+        }),
+      ).rejects.toMatchObject({ code: "MCP_OAUTH_NOT_CONNECTED" });
+    } finally {
+      await deferred.close();
+    }
+  });
+
+  it("shows the async webhook form before reporting an unconnected OAuth tool", async () => {
+    const workspaceRoot = await makeWorkspace(`version: 1
+toolsets:
+  evernote:
+    label: Evernote
+    enabled: true
+    provider:
+      type: mcp-streamable-http
+      endpointUrl: https://example.invalid/mcp
+      auth:
+        type: oauth2
+        dynamicClientRegistration: true
+    policies:
+      search_notes: allow
+`);
+    const workflowDirectory = path.join(
+      workspaceRoot,
+      "workflows",
+      "search-evernote-notes",
+    );
+    await fs.mkdir(workflowDirectory);
+    await writeFlow(
+      workflowDirectory,
+      `start: enter-search-phrase
+nodes:
+  - id: enter-search-phrase
+    type: interaction-input
+    input:
+      kind: { value: question }
+      prompt: { value: Enter a phrase to search for. }
+  - id: search-notes
+    type: tool-call
+    input:
+      tool: { value: evernote/search_notes }
+      arguments:
+        value: { query: test }
+connections:
+  - from: enter-search-phrase
+    to: search-notes
+`,
+    );
+    await fs.writeFile(
+      path.join(workflowDirectory, "manifest.yaml"),
+      `schemaVersion: 1
+id: search-evernote-notes
+name: Search Evernote notes
+description: Search notes after collecting a phrase.
+flow: flow.yaml
+permissions:
+  tools:
+    - id: search-notes
+      tool: evernote/search_notes
+webhook:
+  endpoints:
+    base: async
+  request:
+    type: json
+`,
+      "utf8",
+    );
+
+    const app = await buildApp({
+      workspaceRoot,
+      runDataDir: await makeRoot(),
+      trustedIdentityHeader: "x-faimy-user-id",
+      mcpOAuthEncryptionKey: Buffer.alloc(32, 7).toString("base64"),
+      mcpOAuthRedirectUri: "http://127.0.0.1:3000/oauth/callback",
+    });
+    try {
+      const start = await app.inject({
+        method: "POST",
+        url: "/api/webhooks/search-evernote-notes",
+        headers: {
+          authorization: "Bearer application-test-key",
+          "x-faimy-user-id": "faimy-user-42",
+        },
+        payload: { debug: true },
+      });
+      expect(start.statusCode).toBe(202);
+
+      const getRun = async () => {
+        const response = await app.inject({
+          method: "GET",
+          url: start.json().statusUrl,
+        });
+        return response.json();
+      };
+      await expect.poll(getRun).toMatchObject({
+        status: "suspended",
+        debug: true,
+        interactionRequest: {
+          questions: [{ prompt: "Enter a phrase to search for." }],
+        },
+        nodeStates: { "enter-search-phrase": { state: "suspended" } },
+      });
+      const suspended = await getRun();
+      const question = suspended.interactionRequest.questions[0];
+
+      const resolution = app.inject({
+        method: "POST",
+        url: `/api/interaction-requests/${suspended.interactionRequest.requestId}/resolve`,
+        payload: { response: { [question.id]: "test" } },
+      });
+      await expect.poll(getRun).toMatchObject({
+        status: "paused",
+        debug: true,
+        pauseState: { nodeId: "search-notes", waiting: true },
+      });
+
+      await app.inject({
+        method: "POST",
+        url: `/api/runs/${suspended.runId}/continue`,
+      });
+      await expect.poll(getRun).toMatchObject({
+        status: "failure",
+        nodeStates: {
+          "search-notes": {
+            error: { code: "MCP_OAUTH_NOT_CONNECTED" },
+          },
+        },
+      });
+      expect((await resolution).statusCode).toBe(200);
+    } finally {
+      await app.close();
+    }
+  }, 15000);
 });

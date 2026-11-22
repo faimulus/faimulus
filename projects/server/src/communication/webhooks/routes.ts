@@ -18,6 +18,7 @@
 } from "@faimulus/core";
 import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import { errorBody } from "../../http/errors";
+import { trustedProxyPrincipal } from "../../runtime/authorization/http";
 import { webhookDescriptor, workflowGraphDescriptor } from "./descriptors";
 import { FaimulusError } from "@faimulus/core";
 import {
@@ -33,6 +34,7 @@ export interface WebhookRouteDependencies {
   workflows: () => readonly DiscoveredWorkflow[];
   runStore: RunStore;
   authorizationStore: AuthorizationStore;
+  trustedIdentityHeader?: string;
   environment?: Record<string, string | undefined>;
 }
 
@@ -188,7 +190,10 @@ export function registerWebhookRoutes(
           .send(errorBody("API_KEY_REQUIRED", "A valid API key is required."));
       const authorization = launchAuthorization({
         trigger: "webhook",
-        principal: { id: apiKey.principalId, type: "service" },
+        principal: trustedProxyPrincipal(
+          request.headers,
+          dependencies.trustedIdentityHeader,
+        ) ?? { id: apiKey.principalId, type: "service" },
         capabilities: workflow.manifest.permissions?.tools ?? [],
       });
       const privateSetting = parseInteractionBooleanHeader(

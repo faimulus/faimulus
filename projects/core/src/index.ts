@@ -50,6 +50,9 @@ export { AiModelCatalog } from "./ai/catalog";
 export { AiProviderRegistry } from "./ai/provider";
 export { ToolsetCatalog, MissingToolsetError } from "./toolsets/catalog";
 export { createToolsetCatalogFromHttpMcp } from "./toolsets/mcp/http";
+export { McpOAuthService } from "./runtime/toolsets/mcp/oauth";
+export type { McpOAuthProvider } from "./workspace/toolsets/contracts";
+export type { McpOAuthConnectionStatus } from "./runtime/toolsets/mcp/oauth";
 export type {
   CapabilityGrant,
   LaunchAuthorization,
@@ -121,6 +124,7 @@ export {
   createExecutionToolsetCatalog,
   WorkflowExecutionService,
   type WorkflowExecutionServiceOptions,
+  type ExecutionToolsetCatalogContext,
 } from "./runtime/execution/service";
 export { loadYaml, type Environment } from "./utils/yaml";
 export {

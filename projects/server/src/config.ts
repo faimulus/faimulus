@@ -36,8 +36,10 @@ function resolveLogger(options: ServerHttpOptions): FastifyOptions["logger"] {
       paths: [
         "req.headers.authorization",
         "req.headers.cookie",
+        "req.headers.x-faimy-user-id",
         "request.headers.authorization",
         "request.headers.cookie",
+        "request.headers.x-faimy-user-id",
         "authorization",
         "token",
         "password",
@@ -48,6 +50,7 @@ function resolveLogger(options: ServerHttpOptions): FastifyOptions["logger"] {
         "*.password",
         "*.secret",
         "*.signature",
+        "*.x-faimy-user-id",
       ],
       censor: "[Redacted]",
     },

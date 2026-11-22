@@ -243,7 +243,10 @@ export async function buildApp(
       workflows: () => channelClient.workflows(),
     });
   }
-  registerToolsetRoutes(app, toolsetRegistryStore);
+  registerToolsetRoutes(app, toolsetRegistryStore, {
+    oauth: sharedApplication.mcpOAuth,
+    trustedIdentityHeader: config.trustedIdentityHeader,
+  });
   registerAuthorizationRoutes(app, authorizationStore);
   registerAiModelRoutes(app, aiProviderRegistry, aiModelRegistryStore);
   registerMemoryRoutes(app, memoryDriverRegistry, memoryRegistryStore);
@@ -272,6 +275,7 @@ export async function buildApp(
     workflows: discoveredWorkflows,
     runStore,
     authorizationStore,
+    trustedIdentityHeader: config.trustedIdentityHeader,
     environment: buildOptions.runtime?.environment ?? process.env,
   });
   registerWorkflowRoutes(app, {

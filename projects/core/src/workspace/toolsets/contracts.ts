@@ -1,10 +1,16 @@
 import type { WorkspaceOrigin } from "../sources";
 
+export interface McpOAuthProvider {
+  type: "oauth2";
+  dynamicClientRegistration: boolean;
+}
+
 /** Data contract describing MCP streamable HTTP provider. */
 export interface McpStreamableHttpProvider {
   type: "mcp-streamable-http";
   endpointUrl: string;
   authToken?: string;
+  auth?: McpOAuthProvider;
 }
 
 /** Persisted representation of toolset. */

@@ -189,6 +189,21 @@ class HttpMcpClient {
         throw new Error(`MCP response for method '${method}' was empty`);
       }
 
+      if (response.headers.get("content-type")?.includes("text/event-stream")) {
+        const messages = parseSseMessages(bodyText);
+        if (!("id" in payload)) return undefined;
+        const matchingResponse = messages.find(
+          (message): message is JsonRpcResponse =>
+            isRecord(message) &&
+            message.id === payload.id &&
+            ("result" in message || "error" in message),
+        );
+        if (matchingResponse) return matchingResponse;
+        throw new Error(
+          `MCP SSE response for method '${method}' did not contain a response for request ${payload.id}`,
+        );
+      }
+
       try {
         return JSON.parse(bodyText) as unknown;
       } catch (error) {
@@ -212,6 +227,41 @@ class HttpMcpClient {
       clearTimeout(timer);
     }
   }
+}
+
+function parseSseMessages(bodyText: string): unknown[] {
+  const messages: unknown[] = [];
+  let dataLines: string[] = [];
+
+  const dispatch = () => {
+    if (dataLines.length === 0) return;
+    const data = dataLines.join("\n");
+    dataLines = [];
+    try {
+      messages.push(JSON.parse(data) as unknown);
+    } catch (error) {
+      throw new Error(`Failed to parse MCP SSE message: ${String(error)}`);
+    }
+  };
+
+  for (const line of bodyText.replace(/^\uFEFF/, "").split(/\r\n|\r|\n/)) {
+    if (line.length === 0) {
+      dispatch();
+      continue;
+    }
+    if (line.startsWith(":")) continue;
+    const separator = line.indexOf(":");
+    const field = separator < 0 ? line : line.slice(0, separator);
+    if (field !== "data") continue;
+    const value = separator < 0 ? "" : line.slice(separator + 1);
+    dataLines.push(value.startsWith(" ") ? value.slice(1) : value);
+  }
+  dispatch();
+  return messages;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 class HttpMcpToolsetAdapter implements Toolset {

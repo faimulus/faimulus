@@ -128,12 +128,16 @@ combined.
 
 ## MCP toolset registry
 
-| Method | Path                        | Result                                                            |
-| ------ | --------------------------- | ----------------------------------------------------------------- |
-| `GET`  | `/api/toolsets`             | Configured HTTP MCP records loaded from `config/toolsets.yaml`    |
-| `GET`  | `/api/toolsets/:name/tools` | Discover remote tools for one configured toolset with host policy |
+| Method   | Path                                   | Result                                                            |
+| -------- | -------------------------------------- | ----------------------------------------------------------------- |
+| `GET`    | `/api/toolsets`                        | Configured HTTP MCP records loaded from `config/toolsets.yaml`    |
+| `GET`    | `/api/toolsets/:name/tools`            | Discover remote tools for one configured toolset with host policy |
+| `GET`    | `/api/toolsets/:name/oauth/connection` | Current trusted user's OAuth connection status                    |
+| `POST`   | `/api/toolsets/:name/oauth/start`      | Start OAuth and return the browser authorization URL              |
+| `POST`   | `/api/toolsets/:name/oauth/callback`   | Complete a one-time OAuth state/code exchange                     |
+| `DELETE` | `/api/toolsets/:name/oauth/connection` | Disconnect the current trusted user                               |
 
-Records identify a streamable HTTP endpoint and optional authorization-token environment variable. Toolsets are loaded once at startup from workspace config. Secrets are resolved only while constructing an execution catalog or performing read-only tool discovery.
+Records identify a streamable HTTP endpoint and either an authorization-token environment variable or OAuth configuration. Toolsets are loaded once at startup from workspace config. OAuth status, start, disconnect, and tool discovery require the configured trusted identity header; the callback is bound to its stored one-time state.
 
 ## Authenticated channel integration
 

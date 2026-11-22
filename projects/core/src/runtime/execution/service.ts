@@ -1,5 +1,10 @@
-import { createToolsetCatalogFromHttpMcp } from "../../toolsets/mcp/http";
-import { ToolsetCatalog } from "../../toolsets/catalog";
+import {
+  createToolsetCatalogFromHttpMcp,
+  type HttpMcpToolsetDefinition,
+} from "../../toolsets/mcp/http";
+import { ToolsetCatalog, type Toolset } from "../../toolsets/catalog";
+import { FaimulusError } from "../../errors";
+import type { McpOAuthService } from "../toolsets/mcp/oauth";
 import { resumeWorkflow, runWorkflow } from "../../runners";
 import type { AiModelCatalog } from "../../ai/catalog";
 import type { AiProviderRegistry } from "../../ai/provider";
@@ -40,17 +45,105 @@ import type {
 import { workflowHooks } from "./logging";
 import type { RuntimeLogger } from "../logging";
 
-function toHttpDefinitions(records: readonly ToolsetRecord[]) {
-  return records
-    .filter((record) => record.enabled)
-    .map((record) => ({
-      name: record.name,
-      url: record.provider.endpointUrl,
-      headers:
-        record.provider.authToken === undefined
-          ? undefined
-          : { Authorization: `Bearer ${record.provider.authToken}` },
-    }));
+export interface ExecutionToolsetCatalogContext {
+  permissions?: readonly WorkflowCapability[];
+  authorization?: LaunchAuthorization;
+}
+
+async function toHttpDefinitions(
+  records: readonly ToolsetRecord[],
+  context: ExecutionToolsetCatalogContext,
+  oauth?: Pick<McpOAuthService, "accessToken">,
+) {
+  const permissions = context.permissions ?? [];
+  const resolved = await Promise.all(
+    records
+      .filter((record) => record.enabled)
+      .map(async (record) => {
+        if (record.provider.auth?.type === "oauth2") {
+          const isDeclared = permissions.some(({ tool }) =>
+            tool.startsWith(record.name + "/"),
+          );
+          if (!isDeclared) return undefined;
+
+          const principal = context.authorization?.principal;
+          if (!principal || principal.type !== "user")
+            return {
+              name: record.name,
+              unavailable: new FaimulusError(
+                "MCP_OAUTH_PRINCIPAL_REQUIRED",
+                "A trusted user identity is required to use " +
+                  record.label +
+                  ".",
+                "unauthenticated",
+              ),
+            };
+          if (!oauth)
+            return {
+              name: record.name,
+              unavailable: new FaimulusError(
+                "MCP_OAUTH_NOT_CONFIGURED",
+                record.label + " OAuth is not configured.",
+                "configuration",
+              ),
+            };
+
+          let accessToken: string | undefined;
+          try {
+            accessToken = await oauth.accessToken(record.name, principal.id);
+          } catch (error) {
+            return {
+              name: record.name,
+              unavailable: new FaimulusError(
+                "MCP_OAUTH_TOKEN_UNAVAILABLE",
+                "Could not retrieve " +
+                  record.label +
+                  " authorization. Reconnect this account and try again.",
+                "dependency",
+                { cause: error },
+              ),
+            };
+          }
+          if (!accessToken)
+            return {
+              name: record.name,
+              unavailable: new FaimulusError(
+                "MCP_OAUTH_NOT_CONNECTED",
+                "Connect " +
+                  record.label +
+                  " for this user before running this workflow.",
+                "unauthenticated",
+              ),
+            };
+
+          return {
+            name: record.name,
+            url: record.provider.endpointUrl,
+            headers: { Authorization: "Bearer " + accessToken },
+          };
+        }
+
+        return {
+          name: record.name,
+          url: record.provider.endpointUrl,
+          headers:
+            record.provider.authToken === undefined
+              ? undefined
+              : { Authorization: "Bearer " + record.provider.authToken },
+        };
+      }),
+  );
+  const definitions: HttpMcpToolsetDefinition[] = [];
+  const unavailable = new Map<string, FaimulusError>();
+  for (const result of resolved) {
+    if (!result) continue;
+    if ("unavailable" in result && result.unavailable) {
+      unavailable.set(result.name, result.unavailable);
+      continue;
+    }
+    definitions.push(result);
+  }
+  return { definitions, unavailable };
 }
 
 function toToolPolicies(
@@ -163,17 +256,53 @@ function remoteHttpPolicy(policy: HttpRequestPolicy) {
 export async function createExecutionToolsetCatalog(
   baseCatalog: ToolsetCatalog,
   registryStore: ToolsetRegistryStore,
+  context: ExecutionToolsetCatalogContext = {},
+  oauth?: Pick<McpOAuthService, "accessToken">,
 ) {
   const catalog = new ToolsetCatalog(baseCatalog.entries());
   const records = await registryStore.list();
-  const definitions = toHttpDefinitions(records);
+  const { definitions, unavailable } = await toHttpDefinitions(
+    records,
+    context,
+    oauth,
+  );
   const policies = toToolPolicies(await registryStore.listPolicies());
-  if (definitions.length === 0)
-    return { catalog, definitions, policies, close: async () => undefined };
-  const remote = await createToolsetCatalogFromHttpMcp(definitions);
-  for (const [name, toolset] of remote.catalog.entries())
+  const remote =
+    definitions.length === 0
+      ? undefined
+      : await createToolsetCatalogFromHttpMcp(definitions);
+  for (const [name, toolset] of remote?.catalog.entries() ?? [])
     catalog.register(name, toolset);
-  return { catalog, definitions, policies, close: remote.close };
+  for (const [name, error] of unavailable)
+    catalog.register(
+      name,
+      unavailableOAuthToolset(name, error, context.permissions ?? []),
+    );
+  return {
+    catalog,
+    definitions,
+    policies,
+    close: remote?.close ?? (async () => undefined),
+  };
+}
+
+function unavailableOAuthToolset(
+  name: string,
+  error: FaimulusError,
+  permissions: readonly WorkflowCapability[],
+): Toolset {
+  return {
+    listTools: async () =>
+      permissions
+        .filter(({ tool }) => tool.startsWith(name + "/"))
+        .map(({ tool, arguments: inputSchema }) => ({
+          name: tool.slice(name.length + 1),
+          inputSchema,
+        })),
+    callTool: async () => {
+      throw error;
+    },
+  };
 }
 
 /** Options used to configure workflow execution service. */
@@ -183,6 +312,7 @@ export interface WorkflowExecutionServiceOptions {
   aiProviderRegistry: AiProviderRegistry;
   baseToolsetCatalog: ToolsetCatalog;
   toolsetRegistryStore: ToolsetRegistryStore;
+  mcpOAuth?: Pick<McpOAuthService, "accessToken">;
   workflowCatalog: WorkflowCatalog;
   workflowCheckpointStore: WorkflowCheckpointStore;
   memoryCatalog?: MemoryCatalog;
@@ -301,12 +431,15 @@ export class WorkflowExecutionService {
       remoteModels: RemoteAiModelDefinition[],
       toolPolicies: ReadonlyMap<string, ToolPolicy>,
     ) => Promise<T>,
+    context: ExecutionToolsetCatalogContext = {},
   ): Promise<T> {
     // Build a per-attempt merged toolset catalog, including dynamic remote MCP
     // toolsets, and close remote clients when the attempt is finished.
     const executionCatalog = await createExecutionToolsetCatalog(
       this.dependencies.baseToolsetCatalog,
       this.dependencies.toolsetRegistryStore,
+      context,
+      this.dependencies.mcpOAuth,
     );
     try {
       const { modelCatalog, remoteModels } = await this.resolveModelCatalog();
@@ -362,6 +495,7 @@ export class WorkflowExecutionService {
             sessionId,
           ),
         ),
+      { permissions, authorization },
     );
   }
 
@@ -373,6 +507,7 @@ export class WorkflowExecutionService {
       RunWorkflowOptions,
       "beforeNode" | "onNodeStart" | "onNodeEnd" | "sequential"
     > = {},
+    context: ExecutionToolsetCatalogContext = {},
   ) {
     return this.withCatalog(
       (catalog, _remoteToolsets, modelCatalog, _remoteModels, toolPolicies) =>
@@ -388,6 +523,7 @@ export class WorkflowExecutionService {
           toolPolicies,
           ...options,
         }),
+      context,
     );
   }
 }

@@ -33,6 +33,7 @@ import {
 } from "../runtime/channels/integrations";
 import { LocalFaimulusClient } from "../runtime/channels/faimulus-client";
 import { ChannelRuntime } from "../runtime/channels/runtime";
+import { McpOAuthService } from "../runtime/toolsets/mcp/oauth";
 import { silentRuntimeLogger } from "../runtime/logging";
 import { createSqliteRuntimeStorage } from "../persistence/sqlite";
 import {
@@ -192,6 +193,27 @@ export async function createFaimulusApplication(
   const toolsets =
     options.toolsetRegistryStore ??
     (await WorkspaceToolsetRegistryStore.load(workspaceSources, environment));
+  const oauthToolsets = (await toolsets.list()).filter(
+    (record) => record.provider.auth?.type === "oauth2",
+  );
+  let mcpOAuth: McpOAuthService | undefined;
+  if (oauthToolsets.length > 0) {
+    const encryptionKey =
+      options.mcpOAuthEncryptionKey ?? environment["MCP_OAUTH_ENCRYPTION_KEY"];
+    const redirectUri =
+      options.mcpOAuthRedirectUri ?? environment["MCP_OAUTH_REDIRECT_URI"];
+    if (!encryptionKey || !redirectUri)
+      throw new FaimulusError(
+        "MCP_OAUTH_NOT_CONFIGURED",
+        "MCP OAuth requires MCP_OAUTH_ENCRYPTION_KEY and MCP_OAUTH_REDIRECT_URI.",
+        "configuration",
+      );
+    mcpOAuth = new McpOAuthService(
+      options.mcpOAuthDatabaseFile ?? path.join(runDataDir, "mcp-oauth.sqlite"),
+      encryptionKey,
+      redirectUri,
+    );
+  }
   const runDatabaseFile =
     options.runDatabaseFile ?? path.join(runDataDir, "runs.sqlite");
   const configDatabaseFile =
@@ -298,6 +320,7 @@ export async function createFaimulusApplication(
     aiProviderRegistry: providers,
     baseToolsetCatalog: options.toolsetCatalog ?? new ToolsetCatalog(),
     toolsetRegistryStore: toolsets,
+    mcpOAuth,
     workflowCatalog,
     workflowCheckpointStore: checkpointStore,
     memoryCatalog: memories.catalog(),
@@ -480,6 +503,7 @@ export async function createFaimulusApplication(
   if (!options.aiModelRegistryStore) resources.push(() => aiModels.close());
   if (!options.memoryRegistryStore) resources.push(() => memories.close());
   if (!options.toolsetRegistryStore) resources.push(() => toolsets.close());
+  if (mcpOAuth) resources.push(() => mcpOAuth!.close());
   if (defaultStorage) resources.push(() => defaultStorage.close());
   const lifecycle = new ApplicationLifecycle(
     backgroundServices,
@@ -542,6 +566,7 @@ export async function createFaimulusApplication(
     channelRuntime,
     channelClient,
     channelIntegrations,
+    mcpOAuth,
     channelId,
     events: {
       runs: runEvents,

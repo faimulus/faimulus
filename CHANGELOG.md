@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Added encrypted per-user OAuth 2.0 connections for remote MCP discovery and declared workflow tool calls, including Dynamic Client Registration, protected connection routes, and trusted identity propagation. Workflows report missing connections when the tool is invoked.
+- Added support for SSE-encoded JSON-RPC responses from streamable HTTP MCP servers.
 - Added redacted JSON and ZIP exports for durable runs, plus authenticated cursor-paginated terminal webhook run history.
 - Added opt-in workflow failure diagnostics in structured logs with `LOG_DIAGNOSTICS=true`.
 - Added provider-reported AI credit usage to each `agent-request` node in async run snapshots while preserving the run-level aggregate.

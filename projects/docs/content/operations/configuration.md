@@ -105,6 +105,25 @@ toolsets:
       post_document: ask
 ```
 
+OAuth 2.0 with Dynamic Client Registration is also supported for per-user tool discovery and explicitly declared workflow capabilities:
+
+```yaml
+version: 1
+toolsets:
+  evernote:
+    label: Evernote
+    enabled: false
+    provider:
+      type: mcp-streamable-http
+      endpointUrl: https://mcp.evernote.com/mcp
+      auth:
+        type: oauth2
+        dynamicClientRegistration: true
+    policies: {}
+```
+
+OAuth toolsets require `MCP_OAUTH_ENCRYPTION_KEY` (base64-encoded 32-byte key) and `MCP_OAUTH_REDIRECT_URI`. Faimulus stores each user's tokens encrypted in its run-data directory. Configure `TRUSTED_IDENTITY_HEADER` when requests pass through an authenticated application; only that trusted upstream should set the identity header. Workflow execution resolves a user's token only when the workflow declares a capability for a tool in that enabled OAuth toolset. If no user connection exists, the run asks the user to connect the account. Keep the toolset disabled unless workflow access is explicitly intended.
+
 ### `memories.yaml`
 
 ```yaml

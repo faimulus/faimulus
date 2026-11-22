@@ -333,18 +333,26 @@ export class AsyncRunService {
       if (gate) this.gates.set(claimed.run.id, gate);
       let result: WorkflowRunResult;
       try {
-        result = await this.options.execution.resume(id, normalizedResponse, {
-          sequential: claimed.run.debug,
-          beforeNode: (nodeId) => gate?.beforeNode(nodeId),
-          onNodeStart: gate
-            ? (nodeId) =>
-                this.publish(claimed.run.id, "node.started", { nodeId })
-            : undefined,
-          onNodeEnd: gate
-            ? (nodeId, envelope) =>
-                this.publishNodeEnd(claimed.run.id, nodeId, envelope)
-            : undefined,
-        });
+        result = await this.options.execution.resume(
+          id,
+          normalizedResponse,
+          {
+            sequential: claimed.run.debug,
+            beforeNode: (nodeId) => gate?.beforeNode(nodeId),
+            onNodeStart: gate
+              ? (nodeId) =>
+                  this.publish(claimed.run.id, "node.started", { nodeId })
+              : undefined,
+            onNodeEnd: gate
+              ? (nodeId, envelope) =>
+                  this.publishNodeEnd(claimed.run.id, nodeId, envelope)
+              : undefined,
+          },
+          {
+            permissions: claimed.run.permissions,
+            authorization: claimed.run.authorization,
+          },
+        );
       } finally {
         if (gate) this.gates.delete(claimed.run.id);
       }
@@ -607,6 +615,7 @@ export class AsyncRunService {
             },
           });
         },
+        { permissions: run.permissions, authorization: run.authorization },
       );
     } finally {
       this.gates.delete(run.id);

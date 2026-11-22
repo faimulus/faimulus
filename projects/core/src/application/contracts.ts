@@ -46,6 +46,7 @@ import type { AsyncRunService } from "../runtime/runs/service";
 import type { ScheduleService } from "../runtime/schedule/service";
 import type { ScheduleStore } from "../runtime/schedule/store";
 import type { RuntimeStores } from "../runtime/storage";
+import type { McpOAuthService } from "../runtime/toolsets/mcp/oauth";
 import type { Environment } from "../utils/yaml";
 import type { WorkspaceSource } from "../workspace/sources";
 
@@ -61,6 +62,9 @@ export interface CreateFaimulusApplicationOptions {
   runDatabaseFile?: string;
   configDatabaseFile?: string;
   channelDataFile?: string;
+  mcpOAuthDatabaseFile?: string;
+  mcpOAuthEncryptionKey?: string;
+  mcpOAuthRedirectUri?: string;
   apiKeys?: readonly ConfiguredApiKey[];
   logger?: RuntimeLogger;
   onDriverIssue?: (issue: WorkspaceDriverIssue) => void;
@@ -111,6 +115,7 @@ export interface FaimulusApplication {
   readonly channelRuntime?: ChannelRuntime;
   readonly channelClient?: LocalFaimulusClient;
   readonly channelIntegrations: ChannelIntegrationRegistry;
+  readonly mcpOAuth?: McpOAuthService;
   readonly channelId: string;
   readonly events: {
     runs: RunEventBus;

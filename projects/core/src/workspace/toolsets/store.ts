@@ -164,7 +164,7 @@ function parseProvider(
   );
   requireAllowedKeys(
     provider,
-    ["type", "endpointUrl", "authToken"],
+    ["type", "endpointUrl", "authToken", "auth"],
     filename,
     configurationPath,
   );
@@ -207,10 +207,44 @@ function parseProvider(
     typeof provider.authToken === "string"
       ? provider.authToken.trim() || undefined
       : undefined;
+  let auth: McpStreamableHttpProvider["auth"];
+  if (provider.auth !== undefined) {
+    const configuredAuth = requireObject(
+      provider.auth,
+      filename,
+      `${configurationPath}.auth`,
+      "must be an object",
+    );
+    requireKeys(
+      configuredAuth,
+      ["type", "dynamicClientRegistration"],
+      filename,
+      `${configurationPath}.auth`,
+    );
+    if (configuredAuth.type !== "oauth2")
+      invalid(filename, `${configurationPath}.auth.type`, "must equal oauth2");
+    if (typeof configuredAuth.dynamicClientRegistration !== "boolean")
+      invalid(
+        filename,
+        `${configurationPath}.auth.dynamicClientRegistration`,
+        "must be a boolean",
+      );
+    if (provider.authToken !== undefined)
+      invalid(
+        filename,
+        `${configurationPath}.auth`,
+        "cannot be combined with authToken",
+      );
+    auth = {
+      type: "oauth2",
+      dynamicClientRegistration: configuredAuth.dynamicClientRegistration,
+    };
+  }
   return {
     type: "mcp-streamable-http",
     endpointUrl: provider.endpointUrl.trim(),
     authToken,
+    auth,
   };
 }
 

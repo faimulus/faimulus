@@ -35,7 +35,7 @@ permissions:
 
 Tool names are `<toolset>/<tool>`. Only declared, non-denied tools enter the workflow context. Host policy defaults unclassified tools to `ask`; `always-ask` can tighten it. Matching host-issued grants can satisfy ask-level policy, otherwise approval becomes an interaction request. See [Tool permissions](../operations/tool-permissions) for launch and delegation rules.
 
-The server loads streamable HTTP MCP definitions from each source's `config/toolsets.yaml`. The Toolsets page displays the effective startup configuration without editing it. Core also supports programmatic HTTP and stdio MCP catalogs. For HTTP MCP, authorization is typically injected from an environment variable named by the toolset record so bearer tokens are never stored in workflow manifests. Treat every MCP server as privileged code with the authority of its configured credentials.
+The server loads streamable HTTP MCP definitions from each source's `config/toolsets.yaml`. The Toolsets page displays the effective startup configuration without editing it. Core also supports programmatic HTTP and stdio MCP catalogs. For HTTP MCP, authorization is typically injected from an environment variable named by the toolset record so bearer tokens are never stored in workflow manifests. OAuth 2.0 with Dynamic Client Registration supports per-user connection management and remote tool discovery. An enabled OAuth toolset can also be used by a workflow that declares a capability for one of its tools; Faimulus resolves the launching user's encrypted token for that run. Treat every MCP server as privileged code with the authority of its configured credentials.
 
 ## Composable workflows
 
