@@ -23,6 +23,7 @@ interface OAuthState {
   clientId: string;
   clientSecret?: string;
   tokenEndpoint: string;
+  redirectUri: string;
   resource: string;
 }
 interface OAuthRegistration {
@@ -30,6 +31,7 @@ interface OAuthRegistration {
   clientSecret?: string;
   tokenEndpoint: string;
   authorizationEndpoint: string;
+  redirectUri: string;
 }
 interface OAuthTokens {
   accessToken: string;
@@ -62,17 +64,7 @@ export class McpOAuthService {
     private readonly fetcher: typeof fetch = fetch,
   ) {
     this.key = decodeKey(encryptionKey);
-    const redirect = new URL(redirectUri);
-    const isLoopback = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(
-      redirect.hostname,
-    );
-    if (
-      redirect.protocol !== "https:" &&
-      !(redirect.protocol === "http:" && isLoopback)
-    )
-      throw new Error(
-        "MCP_OAUTH_REDIRECT_URI must use HTTPS, except on loopback",
-      );
+    secureRedirectUri(redirectUri);
     if (filename !== ":memory:")
       fs.mkdirSync(path.dirname(path.resolve(filename)), { recursive: true });
     this.db = new DatabaseSync(filename);
@@ -103,15 +95,17 @@ export class McpOAuthService {
     principalId: string,
   ): Promise<{ authorizationUrl: string; expiresAt: string }> {
     requirePrincipal(principalId);
-    if (!provider.dynamicClientRegistration)
-      throw new Error("Only OAuth Dynamic Client Registration is supported");
     const resource = secureUrl(endpointUrl, "MCP endpoint").toString();
-    const metadata = await this.authorizationMetadata(resource);
-    if (!metadata.registration_endpoint)
-      throw new Error(
-        "The MCP authorization server does not support registration",
-      );
-    const registration = await this.registration(toolsetName, metadata);
+    const redirectValue =
+      provider.redirectUri ??
+      (provider.dynamicClientRegistration ? this.redirectUri : undefined);
+    if (!redirectValue)
+      throw new Error("OAuth redirect URI is not configured for this toolset");
+    const redirectUri = secureRedirectUri(redirectValue).toString();
+    const metadata = await this.authorizationMetadata(resource, provider);
+    const registration = provider.dynamicClientRegistration
+      ? await this.registration(toolsetName, metadata, redirectUri)
+      : this.staticClient(provider, metadata, redirectUri);
     const verifier = randomBytes(32).toString("base64url");
     const challenge = createHash("sha256").update(verifier).digest("base64url");
     const state = randomBytes(32).toString("base64url");
@@ -121,6 +115,7 @@ export class McpOAuthService {
       clientId: registration.clientId,
       clientSecret: registration.clientSecret,
       tokenEndpoint: registration.tokenEndpoint,
+      redirectUri,
       resource,
     };
     this.db
@@ -142,9 +137,15 @@ export class McpOAuthService {
       metadata.authorization_endpoint,
       "OAuth authorization endpoint",
     );
+    for (const [name, value] of Object.entries(
+      provider.authorizationParameters ?? {},
+    ))
+      authorizationUrl.searchParams.set(name, value);
+    if (provider.scopes?.length)
+      authorizationUrl.searchParams.set("scope", provider.scopes.join(" "));
     authorizationUrl.searchParams.set("response_type", "code");
     authorizationUrl.searchParams.set("client_id", registration.clientId);
-    authorizationUrl.searchParams.set("redirect_uri", this.redirectUri);
+    authorizationUrl.searchParams.set("redirect_uri", redirectUri);
     authorizationUrl.searchParams.set("code_challenge", challenge);
     authorizationUrl.searchParams.set("code_challenge_method", "S256");
     authorizationUrl.searchParams.set("state", state);
@@ -175,7 +176,7 @@ export class McpOAuthService {
         }
       | undefined;
     if (!row) throw new Error("OAuth state is invalid or expired");
-    if (providerError) throw new Error("Evernote authorization was declined");
+    if (providerError) throw new Error("OAuth authorization was declined");
     if (!code)
       throw new Error("OAuth callback is missing its authorization code");
     const flow = JSON.parse(
@@ -184,7 +185,7 @@ export class McpOAuthService {
     const tokens = await this.tokenRequest(flow.tokenEndpoint, {
       grant_type: "authorization_code",
       code,
-      redirect_uri: this.redirectUri,
+      redirect_uri: flow.redirectUri ?? this.redirectUri,
       client_id: flow.clientId,
       code_verifier: flow.verifier,
       resource: flow.resource,
@@ -301,7 +302,19 @@ export class McpOAuthService {
 
   private async authorizationMetadata(
     resource: string,
+    provider: McpOAuthProvider,
   ): Promise<OAuthMetadata> {
+    if (provider.authorizationEndpoint && provider.tokenEndpoint)
+      return {
+        authorization_endpoint: secureUrl(
+          provider.authorizationEndpoint,
+          "OAuth authorization endpoint",
+        ).toString(),
+        token_endpoint: secureUrl(
+          provider.tokenEndpoint,
+          "OAuth token endpoint",
+        ).toString(),
+      };
     const endpoint = new URL(resource);
     const suffix = endpoint.pathname === "/" ? "" : endpoint.pathname;
     let protectedResource: ProtectedResourceMetadata | undefined;
@@ -321,7 +334,7 @@ export class McpOAuthService {
     }
     const issuer = protectedResource?.authorization_servers?.[0];
     if (!issuer)
-      throw new Error("Evernote OAuth authorization metadata is unavailable");
+      throw new Error("MCP OAuth authorization metadata is unavailable");
     const issuerUrl = secureUrl(issuer, "OAuth issuer");
     const metadataUrls = [
       new URL(
@@ -360,12 +373,30 @@ export class McpOAuthService {
         /* try fallback */
       }
     }
-    throw new Error("Evernote authorization server metadata is unavailable");
+    throw new Error("OAuth authorization server metadata is unavailable");
+  }
+
+  private staticClient(
+    provider: McpOAuthProvider,
+    metadata: OAuthMetadata,
+    redirectUri: string,
+  ): OAuthRegistration {
+    const clientId = provider.clientId?.trim();
+    if (!clientId)
+      throw new Error("OAuth client ID is not configured for this toolset");
+    return {
+      clientId,
+      clientSecret: provider.clientSecret?.trim() || undefined,
+      tokenEndpoint: metadata.token_endpoint,
+      authorizationEndpoint: metadata.authorization_endpoint,
+      redirectUri,
+    };
   }
 
   private async registration(
     toolsetName: string,
     metadata: OAuthMetadata,
+    redirectUri: string,
   ): Promise<OAuthRegistration> {
     const cached = this.db
       .prepare(
@@ -378,7 +409,8 @@ export class McpOAuthService {
       ) as OAuthRegistration;
       if (
         registration.tokenEndpoint === metadata.token_endpoint &&
-        registration.authorizationEndpoint === metadata.authorization_endpoint
+        registration.authorizationEndpoint === metadata.authorization_endpoint &&
+        registration.redirectUri === redirectUri
       )
         return registration;
     }
@@ -397,8 +429,8 @@ export class McpOAuthService {
         accept: "application/json",
       },
       body: JSON.stringify({
-        redirect_uris: [this.redirectUri],
-        client_name: "Faimy Evernote MCP",
+        redirect_uris: [redirectUri],
+        client_name: `Faimulus ${toolsetName} MCP`,
         grant_types: ["authorization_code", "refresh_token"],
         response_types: ["code"],
         token_endpoint_auth_method: "none",
@@ -424,6 +456,7 @@ export class McpOAuthService {
         metadata.authorization_endpoint,
         "OAuth authorization endpoint",
       ).toString(),
+      redirectUri,
     };
     this.db
       .prepare(
@@ -567,5 +600,14 @@ function secureUrl(value: string, label: string): URL {
   );
   if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))
     throw new Error(`${label} must use HTTPS, except on loopback`);
+  return url;
+}
+
+function secureRedirectUri(value: string): URL {
+  const url = secureUrl(value, "OAuth redirect URI");
+  if (url.username || url.password || url.hash)
+    throw new Error(
+      "OAuth redirect URI cannot include credentials or a fragment",
+    );
   return url;
 }

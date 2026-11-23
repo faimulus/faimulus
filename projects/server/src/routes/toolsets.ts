@@ -20,7 +20,15 @@ export function registerToolsetRoutes(
       provider: {
         type: record.provider.type,
         endpointUrl: record.provider.endpointUrl,
-        ...(record.provider.auth ? { auth: record.provider.auth } : {}),
+        ...(record.provider.auth
+          ? {
+              auth: {
+                type: record.provider.auth.type,
+                dynamicClientRegistration:
+                  record.provider.auth.dynamicClientRegistration,
+              },
+            }
+          : {}),
       },
     })),
   );
@@ -55,7 +63,7 @@ export function registerToolsetRoutes(
         if (!token)
           throw new FaimulusError(
             "MCP_OAUTH_NOT_CONNECTED",
-            "Connect your account before discovering Evernote tools.",
+            "Connect your account before discovering this toolset's tools.",
             "unauthenticated",
           );
       }
@@ -141,6 +149,32 @@ export function registerToolsetRoutes(
         request.body.error,
       );
     },
+  );
+
+  app.post<{
+    Body: { state: string; code?: string; error?: string };
+  }>(
+    "/api/oauth/callback",
+    {
+      schema: {
+        body: {
+          type: "object",
+          additionalProperties: false,
+          required: ["state"],
+          properties: {
+            state: { type: "string", minLength: 1 },
+            code: { type: "string", minLength: 1 },
+            error: { type: "string", minLength: 1 },
+          },
+        },
+      },
+    },
+    async (request) =>
+      requireOAuth(options.oauth).complete(
+        request.body.state,
+        request.body.code,
+        request.body.error,
+      ),
   );
 
   app.delete<{ Params: { name: string } }>(

@@ -215,7 +215,23 @@ function parseProvider(
       `${configurationPath}.auth`,
       "must be an object",
     );
-    requireKeys(
+    requireAllowedKeys(
+      configuredAuth,
+      [
+        "type",
+        "dynamicClientRegistration",
+        "clientId",
+        "clientSecret",
+        "redirectUri",
+        "authorizationEndpoint",
+        "tokenEndpoint",
+        "scopes",
+        "authorizationParameters",
+      ],
+      filename,
+      `${configurationPath}.auth`,
+    );
+    requirePresentKeys(
       configuredAuth,
       ["type", "dynamicClientRegistration"],
       filename,
@@ -235,9 +251,94 @@ function parseProvider(
         `${configurationPath}.auth`,
         "cannot be combined with authToken",
       );
+    const optionalString = (key: string): string | undefined => {
+      const value = configuredAuth[key];
+      if (value === undefined) return undefined;
+      if (typeof value !== "string")
+        invalid(
+          filename,
+          configurationPath + ".auth." + key,
+          "must be a string",
+        );
+      return value.trim() || undefined;
+    };
+    const clientId = optionalString("clientId");
+    const clientSecret = optionalString("clientSecret");
+    const redirectUri = optionalString("redirectUri");
+    const authorizationEndpoint = optionalString("authorizationEndpoint");
+    const tokenEndpoint = optionalString("tokenEndpoint");
+    if ((authorizationEndpoint === undefined) !== (tokenEndpoint === undefined))
+      invalid(
+        filename,
+        configurationPath + ".auth",
+        "authorizationEndpoint and tokenEndpoint must be configured together",
+      );
+    let scopes: string[] | undefined;
+    if (configuredAuth.scopes !== undefined) {
+      if (
+        !Array.isArray(configuredAuth.scopes) ||
+        configuredAuth.scopes.some(
+          (scope) => typeof scope !== "string" || !scope.trim(),
+        )
+      )
+        invalid(
+          filename,
+          configurationPath + ".auth.scopes",
+          "must be an array of non-empty strings",
+        );
+      scopes = (configuredAuth.scopes as string[]).map((scope) => scope.trim());
+    }
+    let authorizationParameters: Record<string, string> | undefined;
+    if (configuredAuth.authorizationParameters !== undefined) {
+      const parameters = requireObject(
+        configuredAuth.authorizationParameters,
+        filename,
+        configurationPath + ".auth.authorizationParameters",
+        "must be an object",
+      );
+      authorizationParameters = {};
+      for (const [key, value] of Object.entries(parameters)) {
+        if (
+          !key ||
+          typeof value !== "string" ||
+          [
+            "response_type",
+            "client_id",
+            "redirect_uri",
+            "code_challenge",
+            "code_challenge_method",
+            "state",
+            "resource",
+            "scope",
+          ].includes(key)
+        )
+          invalid(
+            filename,
+            configurationPath + ".auth.authorizationParameters." + key,
+            "must be a string and cannot override a managed OAuth parameter",
+          );
+        authorizationParameters[key] = value;
+      }
+    }
+    if (
+      configuredAuth.dynamicClientRegistration &&
+      (clientId || clientSecret || authorizationEndpoint || tokenEndpoint)
+    )
+      invalid(
+        filename,
+        configurationPath + ".auth",
+        "static OAuth client fields cannot be combined with dynamicClientRegistration",
+      );
     auth = {
       type: "oauth2",
       dynamicClientRegistration: configuredAuth.dynamicClientRegistration,
+      ...(clientId ? { clientId } : {}),
+      ...(clientSecret ? { clientSecret } : {}),
+      ...(redirectUri ? { redirectUri } : {}),
+      ...(authorizationEndpoint ? { authorizationEndpoint } : {}),
+      ...(tokenEndpoint ? { tokenEndpoint } : {}),
+      ...(scopes ? { scopes } : {}),
+      ...(authorizationParameters ? { authorizationParameters } : {}),
     };
   }
   return {

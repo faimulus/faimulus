@@ -134,7 +134,8 @@ combined.
 | `GET`    | `/api/toolsets/:name/tools`            | Discover remote tools for one configured toolset with host policy |
 | `GET`    | `/api/toolsets/:name/oauth/connection` | Current trusted user's OAuth connection status                    |
 | `POST`   | `/api/toolsets/:name/oauth/start`      | Start OAuth and return the browser authorization URL              |
-| `POST`   | `/api/toolsets/:name/oauth/callback`   | Complete a one-time OAuth state/code exchange                     |
+| `POST`   | `/api/toolsets/:name/oauth/callback` | Complete OAuth using an explicitly named toolset        |
+| `POST`   | `/api/oauth/callback`                | Complete OAuth using the toolset stored with its state |
 | `DELETE` | `/api/toolsets/:name/oauth/connection` | Disconnect the current trusted user                               |
 
 Records identify a streamable HTTP endpoint and either an authorization-token environment variable or OAuth configuration. Toolsets are loaded once at startup from workspace config. OAuth status, start, disconnect, and tool discovery require the configured trusted identity header; the callback is bound to its stored one-time state.

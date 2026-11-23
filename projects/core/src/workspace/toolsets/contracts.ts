@@ -3,6 +3,13 @@ import type { WorkspaceOrigin } from "../sources";
 export interface McpOAuthProvider {
   type: "oauth2";
   dynamicClientRegistration: boolean;
+  clientId?: string;
+  clientSecret?: string;
+  redirectUri?: string;
+  authorizationEndpoint?: string;
+  tokenEndpoint?: string;
+  scopes?: string[];
+  authorizationParameters?: Record<string, string>;
 }
 
 /** Data contract describing MCP streamable HTTP provider. */

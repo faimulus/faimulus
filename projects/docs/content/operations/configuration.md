@@ -122,7 +122,9 @@ toolsets:
     policies: {}
 ```
 
-OAuth toolsets require `MCP_OAUTH_ENCRYPTION_KEY` (base64-encoded 32-byte key) and `MCP_OAUTH_REDIRECT_URI`. Faimulus stores each user's tokens encrypted in its run-data directory. Configure `TRUSTED_IDENTITY_HEADER` when requests pass through an authenticated application; only that trusted upstream should set the identity header. Workflow execution resolves a user's token only when the workflow declares a capability for a tool in that enabled OAuth toolset. If no user connection exists, the run asks the user to connect the account. Keep the toolset disabled unless workflow access is explicitly intended.
+OAuth toolsets require MCP_OAUTH_ENCRYPTION_KEY (a base64-encoded 32-byte key) and a redirect URI. Dynamic-registration providers use MCP_OAUTH_REDIRECT_URI by default. Static OAuth providers can configure a toolset-specific redirectUri, pre-registered clientId and clientSecret, authorization and token endpoint overrides, requested scopes, and extra authorizationParameters.
+
+Keep client secrets in the Faimulus environment and reference them from toolsets.yaml; the toolsets API never returns OAuth client credentials. Faimulus stores each user's tokens encrypted in its run-data directory. Configure TRUSTED_IDENTITY_HEADER when requests pass through an authenticated application; only that trusted upstream should set the identity header. Workflow execution resolves a user's token only when the workflow declares a capability for a tool in that enabled OAuth toolset. If no user connection exists, the run asks the user to connect the account. Tools default to the ask policy unless a tool-specific policy is configured.
 
 ### `memories.yaml`
 
