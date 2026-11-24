@@ -8,6 +8,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { McpOAuthProvider } from "../../../workspace/toolsets/contracts";
+import { silentRuntimeLogger, type RuntimeLogger } from "../../logging";
+
+interface OAuthDiagnosticContext {
+  requestId?: string;
+}
 
 interface OAuthMetadata {
   authorization_endpoint: string;
@@ -62,6 +67,7 @@ export class McpOAuthService {
     encryptionKey: string,
     private readonly redirectUri: string,
     private readonly fetcher: typeof fetch = fetch,
+    private readonly logger: RuntimeLogger = silentRuntimeLogger,
   ) {
     this.key = decodeKey(encryptionKey);
     secureRedirectUri(redirectUri);
@@ -93,6 +99,7 @@ export class McpOAuthService {
     endpointUrl: string,
     provider: McpOAuthProvider,
     principalId: string,
+    context: OAuthDiagnosticContext = {},
   ): Promise<{ authorizationUrl: string; expiresAt: string }> {
     requirePrincipal(principalId);
     const resource = secureUrl(endpointUrl, "MCP endpoint").toString();
@@ -106,6 +113,21 @@ export class McpOAuthService {
     const registration = provider.dynamicClientRegistration
       ? await this.registration(toolsetName, metadata, redirectUri)
       : this.staticClient(provider, metadata, redirectUri);
+    this.logger.info(
+      {
+        event: "mcp_oauth_connection_started",
+        toolsetName: safeLogValue(toolsetName),
+        requestId: safeLogValue(context.requestId),
+        authorizationHost: endpointHost(metadata.authorization_endpoint),
+        tokenEndpointHost: endpointHost(registration.tokenEndpoint),
+        clientIdPresent: Boolean(registration.clientId),
+        clientSecretPresent: Boolean(registration.clientSecret),
+        clientIdMasked: maskCredential(registration.clientId),
+        clientSecretMasked: maskCredential(registration.clientSecret),
+        dynamicClientRegistration: provider.dynamicClientRegistration,
+      },
+      "MCP OAuth connection started",
+    );
     const verifier = randomBytes(32).toString("base64url");
     const challenge = createHash("sha256").update(verifier).digest("base64url");
     const state = randomBytes(32).toString("base64url");
@@ -160,6 +182,7 @@ export class McpOAuthService {
     state: string,
     code?: string,
     providerError?: string,
+    context: OAuthDiagnosticContext = {},
   ): Promise<{ toolsetName: string }> {
     const row = this.db
       .prepare(
@@ -179,18 +202,36 @@ export class McpOAuthService {
     if (providerError) throw new Error("OAuth authorization was declined");
     if (!code)
       throw new Error("OAuth callback is missing its authorization code");
+    this.logger.info(
+      {
+        event: "mcp_oauth_callback_received",
+        toolsetName: safeLogValue(row.toolset_name),
+        requestId: safeLogValue(context.requestId),
+        codePresent: Boolean(code),
+        providerErrorPresent: Boolean(providerError),
+      },
+      "MCP OAuth callback received",
+    );
     const flow = JSON.parse(
       this.decrypt(`state:${state}`, row.encrypted_payload),
     ) as OAuthState;
-    const tokens = await this.tokenRequest(flow.tokenEndpoint, {
-      grant_type: "authorization_code",
-      code,
-      redirect_uri: flow.redirectUri ?? this.redirectUri,
-      client_id: flow.clientId,
-      code_verifier: flow.verifier,
-      resource: flow.resource,
-      ...(flow.clientSecret ? { client_secret: flow.clientSecret } : {}),
-    });
+    const tokens = await this.tokenRequest(
+      flow.tokenEndpoint,
+      {
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: flow.redirectUri ?? this.redirectUri,
+        client_id: flow.clientId,
+        code_verifier: flow.verifier,
+        resource: flow.resource,
+        ...(flow.clientSecret ? { client_secret: flow.clientSecret } : {}),
+      },
+      {
+        toolsetName: row.toolset_name,
+        requestId: context.requestId,
+        state,
+      },
+    );
     this.saveTokens(row.toolset_name, row.principal_id, {
       accessToken: tokens.access_token,
       refreshToken: tokens.refresh_token,
@@ -225,6 +266,7 @@ export class McpOAuthService {
   async accessToken(
     toolsetName: string,
     principalId: string,
+    context: OAuthDiagnosticContext = {},
   ): Promise<string | undefined> {
     requirePrincipal(principalId);
     const row = this.db
@@ -252,6 +294,7 @@ export class McpOAuthService {
       toolsetName,
       principalId,
       tokens,
+      context,
     ).finally(() => {
       this.pendingRefreshes.delete(key);
     });
@@ -276,25 +319,44 @@ export class McpOAuthService {
     toolsetName: string,
     principalId: string,
     tokens: OAuthTokens,
+    context: OAuthDiagnosticContext,
   ): Promise<string | undefined> {
     if (!tokens.refreshToken) {
       this.disconnect(toolsetName, principalId);
       return undefined;
     }
     try {
-      const refreshed = await this.tokenRequest(tokens.tokenEndpoint, {
-        grant_type: "refresh_token",
-        refresh_token: tokens.refreshToken,
-        client_id: tokens.clientId,
-        resource: tokens.resource,
-        ...(tokens.clientSecret ? { client_secret: tokens.clientSecret } : {}),
-      });
+      const refreshed = await this.tokenRequest(
+        tokens.tokenEndpoint,
+        {
+          grant_type: "refresh_token",
+          refresh_token: tokens.refreshToken,
+          client_id: tokens.clientId,
+          resource: tokens.resource,
+          ...(tokens.clientSecret
+            ? { client_secret: tokens.clientSecret }
+            : {}),
+        },
+        { toolsetName, requestId: context.requestId },
+      );
       tokens.accessToken = refreshed.access_token;
       tokens.refreshToken = refreshed.refresh_token ?? tokens.refreshToken;
       tokens.expiresAt = tokenExpiry(refreshed.expires_in);
       this.saveTokens(toolsetName, principalId, tokens);
       return tokens.accessToken;
-    } catch {
+    } catch (error) {
+      this.logger.warn(
+        {
+          event: "mcp_oauth_refresh_failed_disconnecting",
+          toolsetName: safeLogValue(toolsetName),
+          requestId: safeLogValue(context.requestId),
+          tokenEndpointHost: endpointHost(tokens.tokenEndpoint),
+          clientIdMasked: maskCredential(tokens.clientId),
+          clientSecretMasked: maskCredential(tokens.clientSecret),
+          failureType: error instanceof Error ? error.name : "unknown",
+        },
+        "OAuth token refresh failed; disconnecting connection",
+      );
       this.disconnect(toolsetName, principalId);
       return undefined;
     }
@@ -409,7 +471,8 @@ export class McpOAuthService {
       ) as OAuthRegistration;
       if (
         registration.tokenEndpoint === metadata.token_endpoint &&
-        registration.authorizationEndpoint === metadata.authorization_endpoint &&
+        registration.authorizationEndpoint ===
+          metadata.authorization_endpoint &&
         registration.redirectUri === redirectUri
       )
         return registration;
@@ -477,14 +540,21 @@ export class McpOAuthService {
   private async tokenRequest(
     endpoint: string,
     body: Record<string, string>,
+    context: { toolsetName: string; requestId?: string; state?: string },
   ): Promise<{
     access_token: string;
     refresh_token?: string;
     expires_in?: number;
   }> {
-    const response = await this.fetcher(
-      secureUrl(endpoint, "OAuth token endpoint"),
-      {
+    const tokenEndpoint = secureUrl(endpoint, "OAuth token endpoint");
+    const grantType =
+      body.grant_type === "authorization_code" ||
+      body.grant_type === "refresh_token"
+        ? body.grant_type
+        : "unknown";
+    let response: Response;
+    try {
+      response = await this.fetcher(tokenEndpoint, {
         method: "POST",
         headers: {
           "content-type": "application/x-www-form-urlencoded",
@@ -492,10 +562,59 @@ export class McpOAuthService {
         },
         body: new URLSearchParams(body),
         signal: AbortSignal.timeout(10_000),
-      },
-    );
-    if (!response.ok)
-      throw new Error(`OAuth token request failed (${response.status})`);
+      });
+    } catch (error) {
+      this.logger.warn(
+        {
+          event: "mcp_oauth_token_request_failed",
+          toolsetName: safeLogValue(context.toolsetName),
+          requestId: safeLogValue(context.requestId),
+          grantType,
+          tokenEndpointHost: tokenEndpoint.host,
+          clientIdMasked: maskCredential(body.client_id),
+          clientSecretMasked: maskCredential(body.client_secret),
+          failureType: error instanceof Error ? error.name : "unknown",
+        },
+        "OAuth token request failed before receiving a response",
+      );
+      throw new Error("OAuth token request failed before receiving a response");
+    }
+    const contentType = response.headers.get("content-type") ?? "-";
+    if (!response.ok) {
+      let payload: Record<string, unknown> | undefined;
+      if (isJsonContentType(contentType)) {
+        try {
+          const parsed: unknown = await response.json();
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+            payload = parsed as Record<string, unknown>;
+        } catch {
+          /* Log status and content type when the provider body is malformed. */
+        }
+      } else {
+        await response.body?.cancel().catch(() => undefined);
+      }
+      this.logger.warn(
+        {
+          event: "mcp_oauth_token_request_failed",
+          toolsetName: safeLogValue(context.toolsetName),
+          requestId: safeLogValue(context.requestId),
+          grantType,
+          tokenEndpointHost: tokenEndpoint.host,
+          clientIdMasked: maskCredential(body.client_id),
+          clientSecretMasked: maskCredential(body.client_secret),
+          status: response.status,
+          contentType: safeLogValue(contentType),
+          providerError: safeProviderCode(payload?.error),
+          providerErrorDescription: safeProviderDescription(
+            payload?.error_description,
+            body,
+            context.state,
+          ),
+        },
+        "OAuth token request failed",
+      );
+      throw new Error("OAuth token request failed (" + response.status + ")");
+    }
     const tokens = (await response.json()) as Record<string, unknown>;
     if (typeof tokens.access_token !== "string" || !tokens.access_token)
       throw new Error("OAuth token response is missing access_token");
@@ -576,6 +695,88 @@ export class McpOAuthService {
       decipher.final(),
     ]).toString("utf8");
   }
+}
+
+function safeLogValue(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  return value.replace(/[\u0000-\u001f\u007f]/g, "?").slice(0, 256);
+}
+
+function maskCredential(value: string | undefined): string {
+  const credential = value?.trim() ?? "";
+  if (!credential) return "[not configured]";
+  const sanitized = safeLogValue(credential) ?? "";
+  if (sanitized.length <= 8)
+    return "*".repeat(sanitized.length) + " (len=" + sanitized.length + ")";
+  return (
+    sanitized.slice(0, 4) +
+    "..." +
+    sanitized.slice(-4) +
+    " (len=" +
+    sanitized.length +
+    ")"
+  );
+}
+
+function endpointHost(value: string): string {
+  try {
+    return new URL(value).host;
+  } catch {
+    return "unknown";
+  }
+}
+
+function isJsonContentType(value: string): boolean {
+  const mediaType = value.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  return mediaType === "application/json" || mediaType.endsWith("+json");
+}
+
+function safeProviderCode(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const code = value.trim();
+  return /^[A-Za-z][A-Za-z0-9_.-]{0,99}$/.test(code) ? code : undefined;
+}
+
+function safeProviderDescription(
+  value: unknown,
+  requestBody: Record<string, string>,
+  callbackState?: string,
+): string | undefined {
+  if (typeof value !== "string") return undefined;
+  let description = value
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  for (const [name, secret] of Object.entries(requestBody)) {
+    if (
+      !secret ||
+      ![
+        "client_id",
+        "client_secret",
+        "code",
+        "code_verifier",
+        "refresh_token",
+        "access_token",
+        "id_token",
+      ].includes(name)
+    )
+      continue;
+    const encoded = new URLSearchParams({ value: secret })
+      .toString()
+      .slice("value=".length);
+    description = description.split(secret).join("[REDACTED]");
+    if (encoded !== secret)
+      description = description.split(encoded).join("[REDACTED]");
+  }
+  if (callbackState) {
+    const encodedState = new URLSearchParams({ value: callbackState })
+      .toString()
+      .slice("value=".length);
+    description = description.split(callbackState).join("[REDACTED]");
+    if (encodedState !== callbackState)
+      description = description.split(encodedState).join("[REDACTED]");
+  }
+  return description.slice(0, 256);
 }
 
 function decodeKey(value: string): Buffer {

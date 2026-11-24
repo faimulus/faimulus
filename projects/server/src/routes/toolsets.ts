@@ -59,7 +59,9 @@ export function registerToolsetRoutes(
             "OAuth is not configured for this toolset.",
             "configuration",
           );
-        token = await options.oauth.accessToken(record.name, principal.id);
+        token = await options.oauth.accessToken(record.name, principal.id, {
+          requestId: request.id,
+        });
         if (!token)
           throw new FaimulusError(
             "MCP_OAUTH_NOT_CONNECTED",
@@ -118,6 +120,7 @@ export function registerToolsetRoutes(
         record.provider.endpointUrl,
         record.provider.auth!,
         principal.id,
+        { requestId: request.id },
       );
     },
   );
@@ -147,6 +150,7 @@ export function registerToolsetRoutes(
         request.body.state,
         request.body.code,
         request.body.error,
+        { requestId: request.id },
       );
     },
   );
@@ -174,6 +178,7 @@ export function registerToolsetRoutes(
         request.body.state,
         request.body.code,
         request.body.error,
+        { requestId: request.id },
       ),
   );
 

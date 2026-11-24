@@ -212,6 +212,8 @@ export async function createFaimulusApplication(
       options.mcpOAuthDatabaseFile ?? path.join(runDataDir, "mcp-oauth.sqlite"),
       encryptionKey,
       redirectUri,
+      undefined,
+      logger,
     );
   }
   const runDatabaseFile =
