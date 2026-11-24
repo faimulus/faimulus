@@ -20,6 +20,7 @@ Values below are environment variables unless noted. Empty optional secrets disa
 | `WORKFLOW_RUNNERS`                 | empty                          | JSON array of authenticated remote runner definitions                                                                                   |
 | `TRUSTED_IDENTITY_HEADER`          | empty                          | Identity header accepted only from a trusted reverse proxy                                                                              |
 | `APPLICATION_API_KEY`              | required outside tests         | Bearer token for application API and webhook execution requests                                                                         |
+| `HTTP_ALLOWED_PRIVATE_HOSTS`       | empty                          | Comma-separated hostnames that HTTP request nodes may access on private networks                                                        |
 | `CHANNEL_ID`                       | `channel-host`                 | Local channel runtime identity                                                                                                          |
 | `CHANNEL_SECRET`                   | development placeholder        | Channel-host API and callback HMAC secret; at least 16 characters when channels are enabled                                             |
 | `CHANNEL_SECRET_KEY`               | unset                          | Base64-encoded 32-byte key that enables the default encrypted channel store                                                             |
@@ -99,6 +100,7 @@ toolsets:
     provider:
       type: mcp-streamable-http
       endpointUrl: http://filesystem-mcp:8080/mcp
+      requestTimeoutMs: 30000
       authToken: ${ACCOUNTING_MCP_TOKEN}
     policies:
       read_ledger: allow
@@ -122,9 +124,34 @@ toolsets:
     policies: {}
 ```
 
+Per-user bearer connections are also supported for MCP providers that issue a connection token instead of using OAuth. Faimulus stores these tokens encrypted in its run-data directory and requires `MCP_OAUTH_ENCRYPTION_KEY` (a base64-encoded 32-byte key). A redirect URI is required only by OAuth toolsets. The authenticated host should expose `GET`, `PUT`, and `DELETE /api/toolsets/:name/connection` to let users check, save, or remove their own token; `PUT` accepts `{ "token": "…" }` and never returns the token.
+
+```yaml
+version: 1
+toolsets:
+  zapier_gmail:
+    label: Zapier Gmail
+    description: Gmail actions provided by Zapier MCP.
+    enabled: true
+    provider:
+      type: mcp-streamable-http
+      endpointUrl: https://mcp.zapier.com/api/v1/connect
+      requestTimeoutMs: 60000
+      auth:
+        type: bearer
+        scope: user
+      # Optional; names are MCP tool names returned by tools/list.
+      # allowedTools: [gmail_search]
+    policies: {}
+```
+
+For a deployment-wide token, use a separate record with `provider.authToken: ${ZAPIER_MCP_TOKEN}` and provide `ZAPIER_MCP_TOKEN` in the server's secret environment. A per-user bearer toolset does not fall back to a shared token when the user is disconnected. Use a separate record for each auth scope.
+
+`startupTimeoutMs` and `requestTimeoutMs` are positive integer millisecond values capped at 300000. `allowedTools` is an optional list of names to retain from dynamic discovery. MCP request failures distinguish authentication, transport, timeout, protocol, and tool execution errors. Faimulus does not retry tool calls automatically.
+
 OAuth toolsets require MCP_OAUTH_ENCRYPTION_KEY (a base64-encoded 32-byte key) and a redirect URI. Dynamic-registration providers use MCP_OAUTH_REDIRECT_URI by default. Static OAuth providers can configure a toolset-specific redirectUri, pre-registered clientId and clientSecret, authorization and token endpoint overrides, requested scopes, and extra authorizationParameters.
 
-Keep client secrets in the Faimulus environment and reference them from toolsets.yaml; the toolsets API never returns OAuth client credentials. Faimulus stores each user's tokens encrypted in its run-data directory. Configure TRUSTED_IDENTITY_HEADER when requests pass through an authenticated application; only that trusted upstream should set the identity header. Workflow execution resolves a user's token only when the workflow declares a capability for a tool in that enabled OAuth toolset. If no user connection exists, the run asks the user to connect the account. Tools default to the ask policy unless a tool-specific policy is configured.
+Keep client secrets in the Faimulus environment and reference them from toolsets.yaml; the toolsets API never returns OAuth client credentials or bearer tokens. Faimulus stores each user's OAuth and bearer tokens encrypted in its run-data directory. Configure TRUSTED_IDENTITY_HEADER when requests pass through an authenticated application; only that trusted upstream should set the identity header. Workflow execution resolves a user's token only when the workflow declares a capability for a tool in that enabled toolset. A missing per-user connection stops the run; it never uses the shared credential from another toolset. Tools default to the ask policy unless a tool-specific policy is configured.
 
 ### `memories.yaml`
 

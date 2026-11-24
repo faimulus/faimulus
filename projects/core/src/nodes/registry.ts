@@ -46,6 +46,7 @@ export interface NodeGraphValidationContext {
 
 /** Optional runner integrations consumed by built-in and custom node executors. */
 export interface NodeRuntimeOptions {
+  signal?: AbortSignal;
   secretResolver?: unknown;
   httpPolicy?: unknown;
   httpTransport?: unknown;

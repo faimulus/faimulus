@@ -122,7 +122,12 @@ async function createWorkflowContext(
     for (const toolsetName of toolsetNames) {
       for (const tool of await catalog.get(toolsetName).listTools()) {
         const name = `${toolsetName}/${tool.name}`;
-        const declared = capabilities.find(({ tool }) => tool === name);
+        if (options.toolPolicies?.get(name)?.action === "deny") continue;
+        const declared = capabilities.find(
+          ({ tool }) =>
+            tool === name ||
+            (tool === `${toolsetName}/*` && name.startsWith(`${toolsetName}/`)),
+        );
         if (declared)
           tools.push({
             name,
@@ -145,6 +150,7 @@ async function createWorkflowContext(
     // after the workflow has already performed other work.
     const missing = capabilities
       .filter(({ required }) => required !== false)
+      .filter(({ tool }) => !tool.endsWith("/*"))
       .map(({ tool }) => tool)
       .filter((name) => !found.has(name));
     if (missing.length)
@@ -362,9 +368,11 @@ export async function callContextTool(
       );
     return result.output;
   }
-  return catalog
-    .get(name.slice(0, slash))
-    .callTool({ name: name.slice(slash + 1), arguments: args });
+  return catalog.get(name.slice(0, slash)).callTool({
+    name: name.slice(slash + 1),
+    arguments: args,
+    signal: options?.signal,
+  });
 }
 
 /** Invokes a catalog workflow as a tool within the current execution. */

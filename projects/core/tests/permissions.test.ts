@@ -90,6 +90,46 @@ describe("tool permission evaluation", () => {
     ).toMatchObject({ action: "ask", reason: "GRANT_SCOPE_MISMATCH" });
   });
 
+  it("allows a trailing namespace wildcard to expose only tools from that toolset", () => {
+    const wildcard: WorkflowCapability = {
+      id: "zapier-actions",
+      tool: "zapier_gmail/*",
+    };
+    const grant: LaunchAuthorization = {
+      trigger: "webhook",
+      principal: { id: "user-1", type: "user" },
+      issuedAt: "2026-07-19T00:00:00.000Z",
+      grants: [{ capabilityId: wildcard.id, tool: wildcard.tool }],
+    };
+    expect(
+      evaluateToolPermission({
+        tool: "zapier_gmail/find_email",
+        arguments: { query: "from:example.com" },
+        capabilities: [wildcard],
+        hostPolicy: { tool: "zapier_gmail/find_email", action: "allow" },
+        authorization: grant,
+      }),
+    ).toMatchObject({ action: "allow", capabilityId: "zapier-actions" });
+    expect(
+      evaluateToolPermission({
+        tool: "google_gmail/find_email",
+        arguments: {},
+        capabilities: [wildcard],
+        hostPolicy: { tool: "google_gmail/find_email", action: "allow" },
+        authorization: grant,
+      }),
+    ).toMatchObject({ action: "deny", reason: "TOOL_NOT_DECLARED" });
+    expect(
+      evaluateToolPermission({
+        tool: "zapier_gmail/",
+        arguments: {},
+        capabilities: [wildcard],
+        hostPolicy: { tool: "zapier_gmail/", action: "allow" },
+        authorization: grant,
+      }),
+    ).toMatchObject({ action: "deny", reason: "TOOL_NOT_DECLARED" });
+  });
+
   it("lets the workflow tighten an allow policy", () => {
     expect(
       evaluateToolPermission({

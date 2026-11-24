@@ -4,6 +4,8 @@ import {
   type ToolCallRequest,
   type ToolDefinition,
 } from "../catalog";
+import Ajv, { type AnySchema } from "ajv";
+import { FaimulusError } from "../../errors";
 
 interface JsonRpcRequest {
   jsonrpc: "2.0";
@@ -36,6 +38,8 @@ export interface HttpMcpToolsetDefinition {
   headers?: Record<string, string>;
   startupTimeoutMs?: number;
   requestTimeoutMs?: number;
+  allowedTools?: string[];
+  signal?: AbortSignal;
 }
 
 /** Result returned by create HTTP MCP toolset catalog. */
@@ -50,6 +54,9 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 class HttpMcpClient {
   private nextRequestId = 1;
   private started = false;
+  private sessionId?: string;
+  private protocolVersion?: string;
+  private cachedTools?: readonly ToolDefinition[];
 
   constructor(private readonly definition: HttpMcpToolsetDefinition) {}
 
@@ -58,7 +65,7 @@ class HttpMcpClient {
       return;
     }
 
-    await this.request(
+    const initialization = await this.request(
       "initialize",
       {
         protocolVersion: "2025-06-18",
@@ -70,26 +77,93 @@ class HttpMcpClient {
       },
       this.definition.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS,
     );
+    if (
+      isRecord(initialization) &&
+      typeof initialization.protocolVersion === "string"
+    )
+      this.protocolVersion = initialization.protocolVersion;
     await this.notify("notifications/initialized", {});
     this.started = true;
   }
 
   async listTools(): Promise<readonly ToolDefinition[]> {
+    if (this.cachedTools) return this.cachedTools;
     const result = await this.request("tools/list", {});
     const listResult = result as { tools?: unknown };
     if (!Array.isArray(listResult.tools)) {
-      throw new Error(
-        "MCP response for tools/list must contain an array 'tools'",
+      throw new FaimulusError(
+        "MCP_RESPONSE_INVALID",
+        "MCP response for tools/list must contain an array 'tools'.",
+        "dependency",
+        { details: { method: "tools/list" } },
       );
     }
-    return listResult.tools as readonly ToolDefinition[];
+    const allowed = this.definition.allowedTools;
+    this.cachedTools = (listResult.tools as readonly ToolDefinition[]).filter(
+      (tool) => !allowed || allowed.includes(tool.name),
+    );
+    return this.cachedTools;
   }
 
   async callTool(request: ToolCallRequest): Promise<unknown> {
-    return this.request("tools/call", {
-      name: request.name,
-      arguments: request.arguments,
-    });
+    const tool = (await this.listTools()).find(
+      ({ name }) => name === request.name,
+    );
+    if (!tool)
+      throw new FaimulusError(
+        "MCP_TOOL_NOT_FOUND",
+        `MCP tool '${request.name}' is not available in this toolset.`,
+        "not-found",
+      );
+    if (tool.inputSchema !== undefined) {
+      try {
+        const validate = new Ajv({ allErrors: true, strict: false }).compile(
+          tool.inputSchema as AnySchema,
+        );
+        if (!validate(request.arguments))
+          throw new FaimulusError(
+            "MCP_TOOL_ARGUMENTS_INVALID",
+            `Arguments for MCP tool '${request.name}' do not match its input schema.`,
+            "invalid-input",
+            { details: validate.errors ?? [] },
+          );
+      } catch (error) {
+        if (error instanceof FaimulusError) throw error;
+        throw new FaimulusError(
+          "MCP_TOOL_SCHEMA_INVALID",
+          `MCP tool '${request.name}' supplied an invalid input schema.`,
+          "dependency",
+          { cause: error },
+        );
+      }
+    }
+    const result = await this.request(
+      "tools/call",
+      {
+        name: request.name,
+        arguments: request.arguments,
+      },
+      undefined,
+      request.signal ?? this.definition.signal,
+    );
+    if (isRecord(result) && result.isError === true)
+      throw new FaimulusError(
+        "MCP_TOOL_EXECUTION_FAILED",
+        `MCP tool '${request.name}' reported an execution error.`,
+        "unprocessable",
+        {
+          details: {
+            isError: true,
+            ...(result.structuredContent !== undefined
+              ? { structuredContent: result.structuredContent }
+              : {}),
+            ...(result.content !== undefined
+              ? { content: result.content }
+              : {}),
+          },
+        },
+      );
+    return result;
   }
 
   async close(): Promise<void> {
@@ -100,6 +174,7 @@ class HttpMcpClient {
     method: string,
     params: unknown,
     timeoutMs?: number,
+    signal?: AbortSignal,
   ): Promise<unknown> {
     const id = this.nextRequestId;
     this.nextRequestId += 1;
@@ -113,16 +188,26 @@ class HttpMcpClient {
       },
       method,
       timeoutMs,
+      false,
+      signal ?? this.definition.signal,
     );
 
     if (typeof response !== "object" || response === null) {
-      throw new Error(`MCP response for method '${method}' must be an object`);
+      throw new FaimulusError(
+        "MCP_RESPONSE_INVALID",
+        `MCP response for method '${method}' must be an object.`,
+        "dependency",
+        { details: { method } },
+      );
     }
 
     const parsed = response as Partial<JsonRpcResponse>;
     if (parsed.id !== id) {
-      throw new Error(
-        `MCP response id mismatch for method '${method}': expected ${id}, received ${String(parsed.id)}`,
+      throw new FaimulusError(
+        "MCP_PROTOCOL_ERROR",
+        `MCP response id mismatch for method '${method}'.`,
+        "dependency",
+        { details: { method, expectedId: id, receivedId: parsed.id } },
       );
     }
     if (parsed.error) {
@@ -131,7 +216,23 @@ class HttpMcpClient {
         typeof parsed.error.message === "string"
           ? parsed.error.message
           : "MCP request failed";
-      throw new Error(`MCP error (${code}): ${detail}`);
+      throw new FaimulusError(
+        "MCP_PROTOCOL_ERROR",
+        `MCP request '${method}' failed (${code}): ${detail}`,
+        "dependency",
+        {
+          details: {
+            method,
+            error: {
+              code,
+              message: detail,
+              ...(parsed.error.data !== undefined
+                ? { data: parsed.error.data }
+                : {}),
+            },
+          },
+        },
+      );
     }
 
     return parsed.result;
@@ -147,6 +248,7 @@ class HttpMcpClient {
       method,
       this.definition.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
       true,
+      this.definition.signal,
     );
   }
 
@@ -155,13 +257,17 @@ class HttpMcpClient {
     method: string,
     timeoutMs: number | undefined,
     allowEmptyBody = false,
+    signal?: AbortSignal,
   ): Promise<unknown> {
     const effectiveTimeout =
       timeoutMs ??
       this.definition.requestTimeoutMs ??
       DEFAULT_REQUEST_TIMEOUT_MS;
+    if (signal?.aborted) throw cancelledRunError();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), effectiveTimeout);
+    const abortFromCaller = () => controller.abort();
+    signal?.addEventListener("abort", abortFromCaller, { once: true });
 
     try {
       const response = await fetch(this.definition.url, {
@@ -169,15 +275,36 @@ class HttpMcpClient {
         headers: {
           Accept: "application/json, text/event-stream",
           "Content-Type": "application/json",
+          ...(this.sessionId ? { "Mcp-Session-Id": this.sessionId } : {}),
+          ...(this.protocolVersion
+            ? { "MCP-Protocol-Version": this.protocolVersion }
+            : {}),
           ...(this.definition.headers ?? {}),
         },
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
+      const sessionId = response.headers.get("Mcp-Session-Id");
+      if (sessionId) this.sessionId = sessionId;
 
       if (!response.ok) {
-        throw new Error(
-          `MCP HTTP request failed for method '${method}' with status ${response.status}`,
+        const status = response.status;
+        const authenticationFailure = status === 401 || status === 403;
+        throw new FaimulusError(
+          authenticationFailure
+            ? "MCP_AUTHENTICATION_FAILED"
+            : status === 503 || status === 429 || status >= 500
+              ? "MCP_SERVICE_UNAVAILABLE"
+              : "MCP_HTTP_ERROR",
+          authenticationFailure
+            ? "MCP authentication failed. Check the connection token and reconnect if needed."
+            : `MCP HTTP request for method '${method}' failed with status ${status}.`,
+          authenticationFailure
+            ? "unauthenticated"
+            : status >= 400 && status < 500
+              ? "unprocessable"
+              : "dependency",
+          { details: { method, status } },
         );
       }
 
@@ -186,7 +313,12 @@ class HttpMcpClient {
         if (allowEmptyBody) {
           return undefined;
         }
-        throw new Error(`MCP response for method '${method}' was empty`);
+        throw new FaimulusError(
+          "MCP_RESPONSE_INVALID",
+          `MCP response for method '${method}' was empty.`,
+          "dependency",
+          { details: { method } },
+        );
       }
 
       if (response.headers.get("content-type")?.includes("text/event-stream")) {
@@ -207,8 +339,11 @@ class HttpMcpClient {
       try {
         return JSON.parse(bodyText) as unknown;
       } catch (error) {
-        throw new Error(
-          `Failed to parse MCP JSON-RPC response: ${String(error)}`,
+        throw new FaimulusError(
+          "MCP_RESPONSE_INVALID",
+          `MCP response for method '${method}' contained invalid JSON.`,
+          "dependency",
+          { cause: error, details: { method } },
         );
       }
     } catch (error) {
@@ -218,15 +353,33 @@ class HttpMcpClient {
         "name" in error &&
         error.name === "AbortError"
       ) {
-        throw new Error(
-          `MCP request timed out for method '${method}' after ${effectiveTimeout}ms`,
+        if (signal?.aborted) throw cancelledRunError();
+        throw new FaimulusError(
+          "MCP_REQUEST_TIMEOUT",
+          `MCP request timed out for method '${method}' after ${effectiveTimeout}ms.`,
+          "dependency",
+          { details: { method, timeoutMs: effectiveTimeout } },
         );
       }
-      throw error;
+      if (signal?.aborted) throw cancelledRunError();
+      if (error instanceof FaimulusError) throw error;
+      throw new FaimulusError(
+        "MCP_TRANSPORT_ERROR",
+        `Network request to the MCP server failed during '${method}'.`,
+        "dependency",
+        { cause: error, details: { method } },
+      );
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", abortFromCaller);
     }
   }
+}
+
+function cancelledRunError(): Error {
+  const error = new Error("Workflow run cancelled");
+  error.name = "RunCancelledError";
+  return error;
 }
 
 function parseSseMessages(bodyText: string): unknown[] {

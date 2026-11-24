@@ -1,6 +1,7 @@
 import http from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { createToolsetCatalogFromHttpMcp } from "../src";
+import { FaimulusError } from "../src/errors";
 
 const activeClosers: Array<() => Promise<void>> = [];
 
@@ -9,7 +10,7 @@ afterEach(async () => {
 });
 
 interface FakeServerOptions {
-  mode?: "ok" | "slow" | "malformed";
+  mode?: "ok" | "slow" | "malformed" | "tool-error";
   requireBearer?: string;
 }
 
@@ -65,14 +66,31 @@ async function startFakeHttpMcpServer(options: FakeServerOptions = {}) {
         return;
       }
       result = {
-        tools: [{ name: "filesystem_echo", description: "Echo args" }],
+        tools: [
+          {
+            name: "filesystem_echo",
+            description: "Echo args",
+            inputSchema: {
+              type: "object",
+              additionalProperties: false,
+              required: ["path"],
+              properties: { path: { type: "string" } },
+            },
+          },
+        ],
       };
     } else if (payload.method === "tools/call") {
-      result = {
-        role: "filesystem",
-        tool: "filesystem_echo",
-        args: (payload.params as { arguments?: unknown }).arguments,
-      };
+      result =
+        options.mode === "tool-error"
+          ? {
+              isError: true,
+              content: [{ type: "text", text: "action rejected" }],
+            }
+          : {
+              role: "filesystem",
+              tool: "filesystem_echo",
+              args: (payload.params as { arguments?: unknown }).arguments,
+            };
     } else {
       response.writeHead(400, { "Content-Type": "application/json" });
       response.end(
@@ -85,7 +103,12 @@ async function startFakeHttpMcpServer(options: FakeServerOptions = {}) {
       return;
     }
 
-    response.writeHead(200, { "Content-Type": "application/json" });
+    response.writeHead(200, {
+      "Content-Type": "application/json",
+      ...(payload.method === "initialize"
+        ? { "Mcp-Session-Id": "session-123" }
+        : {}),
+    });
     response.end(JSON.stringify({ jsonrpc: "2.0", id: payload.id, result }));
   });
 
@@ -131,7 +154,16 @@ describe("createToolsetCatalogFromHttpMcp", () => {
     });
 
     expect(tools).toEqual([
-      { name: "filesystem_echo", description: "Echo args" },
+      {
+        name: "filesystem_echo",
+        description: "Echo args",
+        inputSchema: {
+          type: "object",
+          properties: { path: { type: "string" } },
+          required: ["path"],
+          additionalProperties: false,
+        },
+      },
     ]);
     expect(result).toEqual({
       role: "filesystem",
@@ -145,6 +177,66 @@ describe("createToolsetCatalogFromHttpMcp", () => {
       "tools/call",
     ]);
     expect(server.calls[0]?.headers.authorization).toBe("Bearer secret");
+    expect(server.calls[1]?.headers["mcp-session-id"]).toBe("session-123");
+    expect(server.calls[1]?.headers["mcp-protocol-version"]).toBe("2025-06-18");
+  });
+
+  it("reports authentication failures without returning the credential", async () => {
+    const server = await startFakeHttpMcpServer({ requireBearer: "expected" });
+    await expect(
+      createToolsetCatalogFromHttpMcp([
+        {
+          name: "filesystem",
+          url: server.url,
+          headers: { Authorization: "Bearer wrong-secret" },
+        },
+      ]),
+    ).rejects.toMatchObject({
+      code: "MCP_AUTHENTICATION_FAILED",
+      category: "unauthenticated",
+    });
+  });
+
+  it("validates discovered input schemas before making a tool call", async () => {
+    const server = await startFakeHttpMcpServer();
+    const setup = await createToolsetCatalogFromHttpMcp([
+      { name: "filesystem", url: server.url },
+    ]);
+    activeClosers.push(setup.close);
+
+    await expect(
+      setup.catalog.get("filesystem").callTool({
+        name: "filesystem_echo",
+        arguments: { path: 42 },
+      }),
+    ).rejects.toMatchObject({
+      code: "MCP_TOOL_ARGUMENTS_INVALID",
+      category: "invalid-input",
+    });
+    expect(server.calls.map(({ method }) => method)).not.toContain(
+      "tools/call",
+    );
+  });
+
+  it("turns MCP isError tool results into failures and preserves their content", async () => {
+    const server = await startFakeHttpMcpServer({ mode: "tool-error" });
+    const setup = await createToolsetCatalogFromHttpMcp([
+      { name: "filesystem", url: server.url },
+    ]);
+    activeClosers.push(setup.close);
+
+    await expect(
+      setup.catalog.get("filesystem").callTool({
+        name: "filesystem_echo",
+        arguments: { path: "/data" },
+      }),
+    ).rejects.toMatchObject({
+      code: "MCP_TOOL_EXECUTION_FAILED",
+      details: {
+        isError: true,
+        content: [{ type: "text", text: "action rejected" }],
+      },
+    } satisfies Partial<FaimulusError>);
   });
 
   it("times out slow MCP requests", async () => {
@@ -158,9 +250,12 @@ describe("createToolsetCatalogFromHttpMcp", () => {
     ]);
     activeClosers.push(setup.close);
 
-    await expect(setup.catalog.get("filesystem").listTools()).rejects.toThrow(
-      "MCP request timed out for method 'tools/list'",
-    );
+    await expect(
+      setup.catalog.get("filesystem").listTools(),
+    ).rejects.toMatchObject({
+      code: "MCP_REQUEST_TIMEOUT",
+      details: { method: "tools/list", timeoutMs: 50 },
+    });
   });
 
   it("fails when a server emits malformed JSON", async () => {
@@ -173,8 +268,26 @@ describe("createToolsetCatalogFromHttpMcp", () => {
     ]);
     activeClosers.push(setup.close);
 
-    await expect(setup.catalog.get("filesystem").listTools()).rejects.toThrow(
-      "Failed to parse MCP JSON-RPC response",
-    );
+    await expect(
+      setup.catalog.get("filesystem").listTools(),
+    ).rejects.toMatchObject({
+      code: "MCP_RESPONSE_INVALID",
+    });
+  });
+
+  it("aborts an active MCP request when its workflow signal is cancelled", async () => {
+    const server = await startFakeHttpMcpServer({ mode: "slow" });
+    const controller = new AbortController();
+    const setup = await createToolsetCatalogFromHttpMcp([
+      { name: "filesystem", url: server.url, signal: controller.signal },
+    ]);
+    activeClosers.push(setup.close);
+    setTimeout(() => controller.abort(), 10);
+
+    await expect(
+      setup.catalog.get("filesystem").listTools(),
+    ).rejects.toMatchObject({
+      name: "RunCancelledError",
+    });
   });
 });

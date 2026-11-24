@@ -82,6 +82,8 @@ export const llmPromptNodeDefinition: NodeTypeDefinition<LlmPromptNodeDef> = {
         metadata: metadata(started, "llm-prompt", usage),
       };
     } catch (error) {
+      if (error instanceof Error && error.name === "RunCancelledError")
+        throw error;
       return {
         ...failureFromError(
           error,

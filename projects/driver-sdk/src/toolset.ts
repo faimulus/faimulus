@@ -19,6 +19,7 @@ export interface ToolDefinition {
 export interface ToolCallRequest {
   name: string;
   arguments: Record<string, unknown>;
+  signal?: AbortSignal;
 }
 
 /** A named collection of tools. */

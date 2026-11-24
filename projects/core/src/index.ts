@@ -51,7 +51,10 @@ export { AiProviderRegistry } from "./ai/provider";
 export { ToolsetCatalog, MissingToolsetError } from "./toolsets/catalog";
 export { createToolsetCatalogFromHttpMcp } from "./toolsets/mcp/http";
 export { McpOAuthService } from "./runtime/toolsets/mcp/oauth";
-export type { McpOAuthProvider } from "./workspace/toolsets/contracts";
+export type {
+  McpBearerProvider,
+  McpOAuthProvider,
+} from "./workspace/toolsets/contracts";
 export type { McpOAuthConnectionStatus } from "./runtime/toolsets/mcp/oauth";
 export type {
   CapabilityGrant,

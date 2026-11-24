@@ -85,6 +85,7 @@ export interface RunWorkflowOptions {
   ) => unknown | Promise<unknown>;
   beforeNode?: (nodeId: string) => unknown | Promise<unknown>;
   sequential?: boolean;
+  signal?: AbortSignal;
   secretResolver?: SecretResolver;
   httpPolicy?: HttpRequestPolicy;
   httpTransport?: HttpTransport;

@@ -75,9 +75,12 @@ export const agentRequestNodeDefinition: NodeTypeDefinition<AgentRequestNodeDef>
           modelRole: role,
           messages,
           tools: context.tools,
+          signal: runtime!.options.signal,
           onUsage: (usage) => (reportedUsage = usage),
         });
       } catch (error) {
+        if (error instanceof Error && error.name === "RunCancelledError")
+          throw error;
         return {
           ...failureFromError(
             error,

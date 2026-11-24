@@ -146,6 +146,7 @@ toolsets:
         provider: {
           type: "mcp-streamable-http",
           endpointUrl: "http://filesystem-mcp:8000/mcp",
+          authTokenConfigured: true,
         },
         enabled: true,
         origin: { sourceId: "application", readonly: false },
@@ -174,6 +175,99 @@ toolsets:
         })
       ).statusCode,
     ).toBe(404);
+
+    await app.close();
+  });
+
+  it("keeps per-user bearer tokens private and refuses discovery before connection", async () => {
+    const workspaceRoot = await makeWorkspace(`version: 1
+toolsets:
+  zapier_gmail:
+    label: Zapier Gmail
+    description: Personal Zapier Gmail actions.
+    enabled: true
+    provider:
+      type: mcp-streamable-http
+      endpointUrl: https://mcp.zapier.com/api/v1/connect
+      requestTimeoutMs: 60000
+      auth:
+        type: bearer
+        scope: user
+    policies: {}
+`);
+    const dataDir = await makeRoot();
+    const token = "zapier-connection-token-never-return-this";
+    const app = await buildApp({
+      workspaceRoot,
+      runDataDir: dataDir,
+      mcpOAuthEncryptionKey: Buffer.alloc(32, 3).toString("base64"),
+      trustedIdentityHeader: "x-test-user",
+    });
+
+    const list = await app.inject({ method: "GET", url: "/api/toolsets" });
+    expect(list.json()).toEqual([
+      {
+        name: "zapier_gmail",
+        label: "Zapier Gmail",
+        description: "Personal Zapier Gmail actions.",
+        provider: {
+          type: "mcp-streamable-http",
+          endpointUrl: "https://mcp.zapier.com/api/v1/connect",
+          authTokenConfigured: false,
+          requestTimeoutMs: 60000,
+          auth: { type: "bearer", scope: "user" },
+        },
+        enabled: true,
+        origin: { sourceId: "application", readonly: false },
+      },
+    ]);
+
+    const beforeConnect = await app.inject({
+      method: "GET",
+      url: "/api/toolsets/zapier_gmail/tools",
+      headers: { "x-test-user": "alice" },
+    });
+    expect(beforeConnect.statusCode).toBe(401);
+    expect(beforeConnect.body).not.toContain(token);
+
+    const saved = await app.inject({
+      method: "PUT",
+      url: "/api/toolsets/zapier_gmail/connection",
+      headers: { "x-test-user": "alice" },
+      payload: { token },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json()).toEqual({ connected: true });
+    expect(saved.body).not.toContain(token);
+
+    const alice = await app.inject({
+      method: "GET",
+      url: "/api/toolsets/zapier_gmail/connection",
+      headers: { "x-test-user": "alice" },
+    });
+    const bob = await app.inject({
+      method: "GET",
+      url: "/api/toolsets/zapier_gmail/connection",
+      headers: { "x-test-user": "bob" },
+    });
+    expect(alice.json()).toEqual({ connected: true });
+    expect(bob.json()).toEqual({ connected: false });
+
+    const disconnected = await app.inject({
+      method: "DELETE",
+      url: "/api/toolsets/zapier_gmail/connection",
+      headers: { "x-test-user": "alice" },
+    });
+    expect(disconnected.statusCode).toBe(204);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/api/toolsets/zapier_gmail/connection",
+          headers: { "x-test-user": "alice" },
+        })
+      ).json(),
+    ).toEqual({ connected: false });
 
     await app.close();
   });

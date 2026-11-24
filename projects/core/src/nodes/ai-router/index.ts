@@ -114,6 +114,8 @@ export const aiRouterNodeDefinition: NodeTypeDefinition<AiRouterNodeDef> = {
         metadata: metadata(started, "ai-router", usage),
       };
     } catch (error) {
+      if (error instanceof Error && error.name === "RunCancelledError")
+        throw error;
       return {
         ...failureFromError(
           error,

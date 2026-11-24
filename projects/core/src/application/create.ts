@@ -193,19 +193,30 @@ export async function createFaimulusApplication(
   const toolsets =
     options.toolsetRegistryStore ??
     (await WorkspaceToolsetRegistryStore.load(workspaceSources, environment));
-  const oauthToolsets = (await toolsets.list()).filter(
+  const credentialToolsets = (await toolsets.list()).filter(
+    (record) =>
+      record.provider.auth?.type === "oauth2" ||
+      record.provider.auth?.type === "bearer",
+  );
+  const oauthToolsets = credentialToolsets.filter(
     (record) => record.provider.auth?.type === "oauth2",
   );
   let mcpOAuth: McpOAuthService | undefined;
-  if (oauthToolsets.length > 0) {
+  if (credentialToolsets.length > 0) {
     const encryptionKey =
       options.mcpOAuthEncryptionKey ?? environment["MCP_OAUTH_ENCRYPTION_KEY"];
     const redirectUri =
       options.mcpOAuthRedirectUri ?? environment["MCP_OAUTH_REDIRECT_URI"];
-    if (!encryptionKey || !redirectUri)
+    if (!encryptionKey)
       throw new FaimulusError(
         "MCP_OAUTH_NOT_CONFIGURED",
-        "MCP OAuth requires MCP_OAUTH_ENCRYPTION_KEY and MCP_OAUTH_REDIRECT_URI.",
+        "Encrypted MCP connections require MCP_OAUTH_ENCRYPTION_KEY.",
+        "configuration",
+      );
+    if (oauthToolsets.length > 0 && !redirectUri)
+      throw new FaimulusError(
+        "MCP_OAUTH_NOT_CONFIGURED",
+        "MCP OAuth requires MCP_OAUTH_REDIRECT_URI.",
         "configuration",
       );
     mcpOAuth = new McpOAuthService(

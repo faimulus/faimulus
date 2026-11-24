@@ -53,6 +53,8 @@ export const toolCallNodeDefinition: NodeTypeDefinition<ToolCallNodeDef> = {
         };
       } catch (error) {
         if (error instanceof ToolsetSuspensionError) return error.envelope;
+        if (error instanceof Error && error.name === "RunCancelledError")
+          throw error;
         if (
           error instanceof ToolsetInvocationError &&
           [

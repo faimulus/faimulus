@@ -132,13 +132,16 @@ combined.
 | -------- | -------------------------------------- | ----------------------------------------------------------------- |
 | `GET`    | `/api/toolsets`                        | Configured HTTP MCP records loaded from `config/toolsets.yaml`    |
 | `GET`    | `/api/toolsets/:name/tools`            | Discover remote tools for one configured toolset with host policy |
+| `GET`    | `/api/toolsets/:name/connection`       | Current trusted user's bearer connection status                   |
+| `PUT`    | `/api/toolsets/:name/connection`       | Save or replace the current user's encrypted bearer token         |
+| `DELETE` | `/api/toolsets/:name/connection`       | Remove the current user's bearer connection                       |
 | `GET`    | `/api/toolsets/:name/oauth/connection` | Current trusted user's OAuth connection status                    |
 | `POST`   | `/api/toolsets/:name/oauth/start`      | Start OAuth and return the browser authorization URL              |
-| `POST`   | `/api/toolsets/:name/oauth/callback` | Complete OAuth using an explicitly named toolset        |
-| `POST`   | `/api/oauth/callback`                | Complete OAuth using the toolset stored with its state |
+| `POST`   | `/api/toolsets/:name/oauth/callback`   | Complete OAuth using an explicitly named toolset                  |
+| `POST`   | `/api/oauth/callback`                  | Complete OAuth using the toolset stored with its state            |
 | `DELETE` | `/api/toolsets/:name/oauth/connection` | Disconnect the current trusted user                               |
 
-Records identify a streamable HTTP endpoint and either an authorization-token environment variable or OAuth configuration. Toolsets are loaded once at startup from workspace config. OAuth status, start, disconnect, and tool discovery require the configured trusted identity header; the callback is bound to its stored one-time state.
+Records identify a streamable HTTP endpoint and either an authorization-token environment variable, OAuth configuration, or a per-user bearer credential. Toolsets are loaded once at startup from workspace config. OAuth and bearer connection status, save, disconnect, and tool discovery require the configured trusted identity header; OAuth callback is bound to its stored one-time state. Connection-token responses never include the credential.
 
 ## Authenticated channel integration
 

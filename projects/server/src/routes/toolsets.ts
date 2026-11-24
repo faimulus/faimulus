@@ -6,6 +6,8 @@ import {
   ToolsetRegistryStore,
 } from "@faimulus/core";
 import type { McpOAuthService } from "@faimulus/core";
+import type { McpOAuthProvider } from "@faimulus/core";
+import type { ToolsetRecord } from "@faimulus/core";
 import { trustedProxyPrincipal } from "../runtime/authorization/http";
 
 /** Registers toolset routes with its host application. */
@@ -17,15 +19,30 @@ export function registerToolsetRoutes(
   app.get("/api/toolsets", async () =>
     (await store.list()).map((record) => ({
       ...record,
+      ...(record.description ? { description: record.description } : {}),
       provider: {
         type: record.provider.type,
         endpointUrl: record.provider.endpointUrl,
+        authTokenConfigured: Boolean(record.provider.authToken),
+        ...(record.provider.startupTimeoutMs !== undefined
+          ? { startupTimeoutMs: record.provider.startupTimeoutMs }
+          : {}),
+        ...(record.provider.requestTimeoutMs !== undefined
+          ? { requestTimeoutMs: record.provider.requestTimeoutMs }
+          : {}),
+        ...(record.provider.allowedTools
+          ? { allowedTools: record.provider.allowedTools }
+          : {}),
         ...(record.provider.auth
           ? {
               auth: {
                 type: record.provider.auth.type,
-                dynamicClientRegistration:
-                  record.provider.auth.dynamicClientRegistration,
+                ...(record.provider.auth.type === "oauth2"
+                  ? {
+                      dynamicClientRegistration:
+                        record.provider.auth.dynamicClientRegistration,
+                    }
+                  : { scope: record.provider.auth.scope }),
               },
             }
           : {}),
@@ -42,38 +59,21 @@ export function registerToolsetRoutes(
           .status(404)
           .send(errorBody("TOOLSET_NOT_FOUND", "Toolset was not found."));
       let token = record.provider.authToken;
-      if (record.provider.auth?.type === "oauth2") {
-        const principal = trustedProxyPrincipal(
+      if (record.provider.auth)
+        token = await connectedToken(
+          record,
           request.headers,
-          options.trustedIdentityHeader,
+          options,
+          request.id,
         );
-        if (!principal)
-          throw new FaimulusError(
-            "PRINCIPAL_REQUIRED",
-            "An authenticated user is required to discover this toolset.",
-            "unauthenticated",
-          );
-        if (!options.oauth)
-          throw new FaimulusError(
-            "MCP_OAUTH_NOT_CONFIGURED",
-            "OAuth is not configured for this toolset.",
-            "configuration",
-          );
-        token = await options.oauth.accessToken(record.name, principal.id, {
-          requestId: request.id,
-        });
-        if (!token)
-          throw new FaimulusError(
-            "MCP_OAUTH_NOT_CONNECTED",
-            "Connect your account before discovering this toolset's tools.",
-            "unauthenticated",
-          );
-      }
       const remote = await createToolsetCatalogFromHttpMcp([
         {
           name: record.name,
           url: record.provider.endpointUrl,
           headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+          startupTimeoutMs: record.provider.startupTimeoutMs,
+          requestTimeoutMs: record.provider.requestTimeoutMs,
+          allowedTools: record.provider.allowedTools,
         },
       ]);
       try {
@@ -92,6 +92,65 @@ export function registerToolsetRoutes(
       } finally {
         await remote.close();
       }
+    },
+  );
+
+  app.get<{ Params: { name: string } }>(
+    "/api/toolsets/:name/connection",
+    async (request) => {
+      const record = await bearerToolset(store, request.params.name);
+      const principal = requirePrincipal(
+        request.headers,
+        options.trustedIdentityHeader,
+      );
+      return requireOAuth(options.oauth).bearerStatus(
+        record.name,
+        principal.id,
+      );
+    },
+  );
+
+  app.put<{
+    Params: { name: string };
+    Body: { token: string };
+  }>(
+    "/api/toolsets/:name/connection",
+    {
+      schema: {
+        body: {
+          type: "object",
+          additionalProperties: false,
+          required: ["token"],
+          properties: {
+            token: { type: "string", minLength: 1, maxLength: 8192 },
+          },
+        },
+      },
+    },
+    async (request) => {
+      const record = await bearerToolset(store, request.params.name);
+      const principal = requirePrincipal(
+        request.headers,
+        options.trustedIdentityHeader,
+      );
+      return requireOAuth(options.oauth).saveBearerToken(
+        record.name,
+        principal.id,
+        request.body.token,
+      );
+    },
+  );
+
+  app.delete<{ Params: { name: string } }>(
+    "/api/toolsets/:name/connection",
+    async (request, reply) => {
+      const record = await bearerToolset(store, request.params.name);
+      const principal = requirePrincipal(
+        request.headers,
+        options.trustedIdentityHeader,
+      );
+      requireOAuth(options.oauth).disconnectBearer(record.name, principal.id);
+      return reply.status(204).send();
     },
   );
 
@@ -196,7 +255,14 @@ export function registerToolsetRoutes(
   );
 }
 
-async function oauthToolset(store: ToolsetRegistryStore, name: string) {
+async function oauthToolset(
+  store: ToolsetRegistryStore,
+  name: string,
+): Promise<
+  ToolsetRecord & {
+    provider: ToolsetRecord["provider"] & { auth: McpOAuthProvider };
+  }
+> {
   const record = await store.get(name);
   if (!record)
     throw new FaimulusError(
@@ -210,7 +276,49 @@ async function oauthToolset(store: ToolsetRegistryStore, name: string) {
       "This toolset does not use OAuth.",
       "invalid-input",
     );
+  return record as ToolsetRecord & {
+    provider: ToolsetRecord["provider"] & { auth: McpOAuthProvider };
+  };
+}
+
+async function bearerToolset(store: ToolsetRegistryStore, name: string) {
+  const record = await store.get(name);
+  if (!record)
+    throw new FaimulusError(
+      "TOOLSET_NOT_FOUND",
+      "Toolset was not found.",
+      "not-found",
+    );
+  if (record.provider.auth?.type !== "bearer")
+    throw new FaimulusError(
+      "BEARER_CONNECTION_NOT_SUPPORTED",
+      "This toolset does not use a per-user bearer token.",
+      "invalid-input",
+    );
   return record;
+}
+
+async function connectedToken(
+  record: ToolsetRecord,
+  headers: Record<string, string | string[] | undefined>,
+  options: { oauth?: McpOAuthService; trustedIdentityHeader?: string },
+  requestId?: string,
+): Promise<string> {
+  const principal = requirePrincipal(headers, options.trustedIdentityHeader);
+  const service = requireOAuth(options.oauth);
+  const token =
+    record.provider.auth?.type === "oauth2"
+      ? await service.accessToken(record.name, principal.id, { requestId })
+      : service.bearerToken(record.name, principal.id);
+  if (!token)
+    throw new FaimulusError(
+      record.provider.auth?.type === "oauth2"
+        ? "MCP_OAUTH_NOT_CONNECTED"
+        : "MCP_BEARER_NOT_CONNECTED",
+      "Connect your account before discovering this toolset's tools.",
+      "unauthenticated",
+    );
+  return token;
 }
 
 function requirePrincipal(

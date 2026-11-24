@@ -26,6 +26,17 @@ function matches(schema: unknown, value: unknown): boolean {
   }
 }
 
+function matchesTool(capabilityTool: string, requestedTool: string): boolean {
+  if (capabilityTool === requestedTool) return true;
+  const slash = capabilityTool.indexOf("/");
+  return (
+    slash > 0 &&
+    capabilityTool.slice(slash + 1) === "*" &&
+    requestedTool.startsWith(capabilityTool.slice(0, slash + 1)) &&
+    requestedTool.length > slash + 1
+  );
+}
+
 /**
  * Evaluates whether a workflow tool call should be allowed, denied, or require
  * interactive consent.
@@ -56,7 +67,8 @@ export function evaluateToolPermission(values: {
   const hostAction = values.hostPolicy?.action ?? "ask";
   const capability = values.capabilities.find(
     (item) =>
-      item.tool === values.tool && matches(item.arguments, values.arguments),
+      matchesTool(item.tool, values.tool) &&
+      matches(item.arguments, values.arguments),
   );
   if (!capability)
     return {
@@ -88,7 +100,8 @@ export function evaluateToolPermission(values: {
   const candidates =
     values.authorization?.grants.filter(
       (grant) =>
-        grant.capabilityId === capability.id && grant.tool === values.tool,
+        grant.capabilityId === capability.id &&
+        matchesTool(grant.tool, values.tool),
     ) ?? [];
   const matchedGrant = candidates.find((grant) =>
     matches(grant.arguments, values.arguments),
@@ -123,7 +136,10 @@ export function visibleWorkflowCapabilities(values: {
   capabilities: readonly WorkflowCapability[];
   policies?: ReadonlyMap<string, ToolPolicy>;
 }): WorkflowCapability[] {
-  return values.capabilities.filter(
-    ({ tool }) => values.policies?.get(tool)?.action !== "deny",
-  );
+  return values.capabilities.filter(({ tool }) => {
+    if (values.policies?.get(tool)?.action === "deny") return false;
+    const slash = tool.indexOf("/");
+    if (slash < 0 || tool.slice(slash + 1) !== "*") return true;
+    return values.policies?.get(tool)?.action !== "deny";
+  });
 }

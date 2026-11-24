@@ -12,18 +12,27 @@ export interface McpOAuthProvider {
   authorizationParameters?: Record<string, string>;
 }
 
+export interface McpBearerProvider {
+  type: "bearer";
+  scope: "user";
+}
+
 /** Data contract describing MCP streamable HTTP provider. */
 export interface McpStreamableHttpProvider {
   type: "mcp-streamable-http";
   endpointUrl: string;
   authToken?: string;
-  auth?: McpOAuthProvider;
+  auth?: McpOAuthProvider | McpBearerProvider;
+  startupTimeoutMs?: number;
+  requestTimeoutMs?: number;
+  allowedTools?: string[];
 }
 
 /** Persisted representation of toolset. */
 export interface ToolsetRecord {
   name: string;
   label: string;
+  description?: string;
   provider: McpStreamableHttpProvider;
   enabled: boolean;
   origin: WorkspaceOrigin;

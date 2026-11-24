@@ -69,6 +69,7 @@ export class AsyncRunService {
   // and wake/dispatch coordination). It delegates actual workflow execution
   // mechanics to WorkflowExecutionService.
   private readonly gates = new Map<string, DebugGate>();
+  private readonly controllers = new Map<string, AbortController>();
   private readonly settledListeners = new Set<
     (run: AsyncRunRecord) => void | Promise<void>
   >();
@@ -102,6 +103,7 @@ export class AsyncRunService {
 
   /** Stops the async run service and waits for active work to settle. */
   async stop(): Promise<void> {
+    for (const controller of this.controllers.values()) controller.abort();
     for (const gate of this.gates.values()) gate.cancel();
     await this.dispatcher.stop();
     this.options.log.info(
@@ -188,6 +190,16 @@ export class AsyncRunService {
 
   /** Cancels the requested operation if it is still active. */
   async cancel(runId: string): Promise<boolean> {
+    const controller = this.controllers.get(runId);
+    if (controller) {
+      controller.abort();
+      this.gates.get(runId)?.cancel();
+      this.options.log.info(
+        { asyncRunId: runId },
+        "active async run cancellation requested",
+      );
+      return true;
+    }
     const gate = this.gates.get(runId);
     if (gate) {
       gate.cancel();
@@ -331,6 +343,8 @@ export class AsyncRunService {
           )
         : undefined;
       if (gate) this.gates.set(claimed.run.id, gate);
+      const controller = new AbortController();
+      this.controllers.set(claimed.run.id, controller);
       let result: WorkflowRunResult;
       try {
         result = await this.options.execution.resume(
@@ -338,7 +352,11 @@ export class AsyncRunService {
           normalizedResponse,
           {
             sequential: claimed.run.debug,
-            beforeNode: (nodeId) => gate?.beforeNode(nodeId),
+            signal: controller.signal,
+            beforeNode: async (nodeId) => {
+              if (controller.signal.aborted) throw new RunCancelledError();
+              await gate?.beforeNode(nodeId);
+            },
             onNodeStart: gate
               ? (nodeId) =>
                   this.publish(claimed.run.id, "node.started", { nodeId })
@@ -351,10 +369,12 @@ export class AsyncRunService {
           {
             permissions: claimed.run.permissions,
             authorization: claimed.run.authorization,
+            signal: controller.signal,
           },
         );
       } finally {
         if (gate) this.gates.delete(claimed.run.id);
+        this.controllers.delete(claimed.run.id);
       }
       await this.publishResumedNodeEvents(
         (await this.options.store.find(claimed.run.id))!,
@@ -392,7 +412,7 @@ export class AsyncRunService {
       this.wake();
       return run;
     } catch (error) {
-      if (error instanceof RunCancelledError) {
+      if (error instanceof Error && error.name === "RunCancelledError") {
         await this.options.store.complete(claimed.run.id, "cancelled", {});
         this.resolvedInteractionRequests.add(id);
         await this.options.store.deleteInteractionRequest(id);
@@ -523,6 +543,8 @@ export class AsyncRunService {
       ]),
     );
     const resumed = completed.at(-1);
+    const controller = new AbortController();
+    this.controllers.set(run.id, controller);
     const gate = run.debug
       ? new DebugGate(
           run.id,
@@ -567,6 +589,7 @@ export class AsyncRunService {
               }),
             run.sessionId,
             run.interactionRequest,
+            controller.signal,
           );
           // This is where the queued run, including a scheduled run, starts the workflow.
           return runWorkflow(workflow, run.input, {
@@ -581,7 +604,10 @@ export class AsyncRunService {
                   },
                 }
               : {}),
-            beforeNode: (nodeId) => gate?.beforeNode(nodeId),
+            beforeNode: async (nodeId) => {
+              if (controller.signal.aborted) throw new RunCancelledError();
+              await gate?.beforeNode(nodeId);
+            },
             onNodeStart: async (nodeId) => {
               base.onNodeStart(nodeId);
               await this.publish(run.id, "node.started", { nodeId });
@@ -615,10 +641,16 @@ export class AsyncRunService {
             },
           });
         },
-        { permissions: run.permissions, authorization: run.authorization },
+        {
+          permissions: run.permissions,
+          authorization: run.authorization,
+          signal: controller.signal,
+        },
       );
+      if (controller.signal.aborted) throw new RunCancelledError();
     } finally {
       this.gates.delete(run.id);
+      this.controllers.delete(run.id);
     }
     for (const node of workflow.nodes)
       if (!result.nodes[node.id])

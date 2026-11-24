@@ -48,12 +48,16 @@ import type { RuntimeLogger } from "../logging";
 export interface ExecutionToolsetCatalogContext {
   permissions?: readonly WorkflowCapability[];
   authorization?: LaunchAuthorization;
+  signal?: AbortSignal;
 }
+
+type McpCredentialService = Pick<McpOAuthService, "accessToken"> &
+  Partial<Pick<McpOAuthService, "bearerToken">>;
 
 async function toHttpDefinitions(
   records: readonly ToolsetRecord[],
   context: ExecutionToolsetCatalogContext,
-  oauth?: Pick<McpOAuthService, "accessToken">,
+  credentials?: McpCredentialService,
 ) {
   const permissions = context.permissions ?? [];
   const resolved = await Promise.all(
@@ -78,7 +82,7 @@ async function toHttpDefinitions(
                 "unauthenticated",
               ),
             };
-          if (!oauth)
+          if (!credentials)
             return {
               name: record.name,
               unavailable: new FaimulusError(
@@ -90,7 +94,10 @@ async function toHttpDefinitions(
 
           let accessToken: string | undefined;
           try {
-            accessToken = await oauth.accessToken(record.name, principal.id);
+            accessToken = await credentials.accessToken(
+              record.name,
+              principal.id,
+            );
           } catch (error) {
             return {
               name: record.name,
@@ -114,12 +121,86 @@ async function toHttpDefinitions(
                   " for this user before running this workflow.",
                 "unauthenticated",
               ),
+              unavailableTools: permissions
+                .filter(
+                  ({ tool }) =>
+                    tool.startsWith(record.name + "/") &&
+                    !tool.slice(record.name.length + 1).includes("*"),
+                )
+                .map(({ tool }) => tool.slice(record.name.length + 1)),
             };
 
           return {
             name: record.name,
             url: record.provider.endpointUrl,
             headers: { Authorization: "Bearer " + accessToken },
+            startupTimeoutMs: record.provider.startupTimeoutMs,
+            requestTimeoutMs: record.provider.requestTimeoutMs,
+            allowedTools: record.provider.allowedTools,
+          };
+        }
+
+        if (record.provider.auth?.type === "bearer") {
+          const isDeclared = permissions.some(({ tool }) =>
+            tool.startsWith(record.name + "/"),
+          );
+          if (!isDeclared) return undefined;
+
+          const principal = context.authorization?.principal;
+          if (!principal || principal.type !== "user")
+            return {
+              name: record.name,
+              unavailable: new FaimulusError(
+                "MCP_BEARER_PRINCIPAL_REQUIRED",
+                "An authenticated user is required to use " +
+                  record.label +
+                  ".",
+                "unauthenticated",
+              ),
+            };
+          if (!credentials?.bearerToken)
+            return {
+              name: record.name,
+              unavailable: new FaimulusError(
+                "MCP_CREDENTIALS_NOT_CONFIGURED",
+                "Encrypted MCP connections are not configured.",
+                "configuration",
+              ),
+            };
+          let token: string | undefined;
+          try {
+            token = await credentials.bearerToken(record.name, principal.id);
+          } catch (error) {
+            return {
+              name: record.name,
+              unavailable: new FaimulusError(
+                "MCP_BEARER_TOKEN_UNAVAILABLE",
+                "Could not retrieve the " +
+                  record.label +
+                  " connection. Replace the token and try again.",
+                "dependency",
+                { cause: error },
+              ),
+            };
+          }
+          if (!token)
+            return {
+              name: record.name,
+              unavailable: new FaimulusError(
+                "MCP_BEARER_NOT_CONNECTED",
+                "Connect " +
+                  record.label +
+                  " for this user before running this workflow.",
+                "unauthenticated",
+              ),
+            };
+          return {
+            name: record.name,
+            url: record.provider.endpointUrl,
+            headers: { Authorization: "Bearer " + token },
+            startupTimeoutMs: record.provider.startupTimeoutMs,
+            requestTimeoutMs: record.provider.requestTimeoutMs,
+            allowedTools: record.provider.allowedTools,
           };
         }
 
@@ -130,15 +211,25 @@ async function toHttpDefinitions(
             record.provider.authToken === undefined
               ? undefined
               : { Authorization: "Bearer " + record.provider.authToken },
+          startupTimeoutMs: record.provider.startupTimeoutMs,
+          requestTimeoutMs: record.provider.requestTimeoutMs,
+          allowedTools: record.provider.allowedTools,
         };
       }),
   );
   const definitions: HttpMcpToolsetDefinition[] = [];
-  const unavailable = new Map<string, FaimulusError>();
+  const unavailable = new Map<
+    string,
+    { error: FaimulusError; tools?: string[] }
+  >();
   for (const result of resolved) {
     if (!result) continue;
     if ("unavailable" in result && result.unavailable) {
-      unavailable.set(result.name, result.unavailable);
+      unavailable.set(result.name, {
+        error: result.unavailable,
+        tools:
+          "unavailableTools" in result ? result.unavailableTools : undefined,
+      });
       continue;
     }
     definitions.push(result);
@@ -257,26 +348,30 @@ export async function createExecutionToolsetCatalog(
   baseCatalog: ToolsetCatalog,
   registryStore: ToolsetRegistryStore,
   context: ExecutionToolsetCatalogContext = {},
-  oauth?: Pick<McpOAuthService, "accessToken">,
+  credentials?: McpCredentialService,
 ) {
   const catalog = new ToolsetCatalog(baseCatalog.entries());
   const records = await registryStore.list();
   const { definitions, unavailable } = await toHttpDefinitions(
     records,
     context,
-    oauth,
+    credentials,
   );
   const policies = toToolPolicies(await registryStore.listPolicies());
+  const localDefinitions = definitions.map((definition) => ({
+    ...definition,
+    signal: context.signal,
+  }));
   const remote =
     definitions.length === 0
       ? undefined
-      : await createToolsetCatalogFromHttpMcp(definitions);
+      : await createToolsetCatalogFromHttpMcp(localDefinitions);
   for (const [name, toolset] of remote?.catalog.entries() ?? [])
     catalog.register(name, toolset);
-  for (const [name, error] of unavailable)
+  for (const [name, unavailableToolset] of unavailable)
     catalog.register(
       name,
-      unavailableOAuthToolset(name, error, context.permissions ?? []),
+      unavailableMcpToolset(unavailableToolset.error, unavailableToolset.tools),
     );
   return {
     catalog,
@@ -286,19 +381,13 @@ export async function createExecutionToolsetCatalog(
   };
 }
 
-function unavailableOAuthToolset(
-  name: string,
+function unavailableMcpToolset(
   error: FaimulusError,
-  permissions: readonly WorkflowCapability[],
+  names: readonly string[] = [],
 ): Toolset {
   return {
     listTools: async () =>
-      permissions
-        .filter(({ tool }) => tool.startsWith(name + "/"))
-        .map(({ tool, arguments: inputSchema }) => ({
-          name: tool.slice(name.length + 1),
-          inputSchema,
-        })),
+      names.map((name) => ({ name, inputSchema: undefined })),
     callTool: async () => {
       throw error;
     },
@@ -312,7 +401,7 @@ export interface WorkflowExecutionServiceOptions {
   aiProviderRegistry: AiProviderRegistry;
   baseToolsetCatalog: ToolsetCatalog;
   toolsetRegistryStore: ToolsetRegistryStore;
-  mcpOAuth?: Pick<McpOAuthService, "accessToken">;
+  mcpOAuth?: McpCredentialService;
   workflowCatalog: WorkflowCatalog;
   workflowCheckpointStore: WorkflowCheckpointStore;
   memoryCatalog?: MemoryCatalog;
@@ -361,6 +450,7 @@ export class WorkflowExecutionService {
     ) => unknown | Promise<unknown>,
     sessionId?: string,
     interactionRequest?: InteractionRequestSettings,
+    signal?: AbortSignal,
   ) {
     return {
       modelCatalog,
@@ -390,6 +480,7 @@ export class WorkflowExecutionService {
       toolPolicies,
       onPermissionDecision,
       interactionRequest,
+      signal,
     };
   }
 
@@ -468,6 +559,7 @@ export class WorkflowExecutionService {
       args: Record<string, unknown>,
     ) => unknown | Promise<unknown>,
     sessionId?: string,
+    signal?: AbortSignal,
   ): Promise<WorkflowRunResult> {
     return this.withCatalog(
       async (
@@ -493,9 +585,11 @@ export class WorkflowExecutionService {
             toolPolicies,
             onPermissionDecision,
             sessionId,
+            undefined,
+            signal,
           ),
         ),
-      { permissions, authorization },
+      { permissions, authorization, signal },
     );
   }
 
@@ -505,7 +599,7 @@ export class WorkflowExecutionService {
     input: unknown,
     options: Pick<
       RunWorkflowOptions,
-      "beforeNode" | "onNodeStart" | "onNodeEnd" | "sequential"
+      "beforeNode" | "onNodeStart" | "onNodeEnd" | "sequential" | "signal"
     > = {},
     context: ExecutionToolsetCatalogContext = {},
   ) {

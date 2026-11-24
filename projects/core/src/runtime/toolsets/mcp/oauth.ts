@@ -6,6 +6,7 @@ import {
 } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { FaimulusError } from "../../../errors";
 import { DatabaseSync } from "node:sqlite";
 import type { McpOAuthProvider } from "../../../workspace/toolsets/contracts";
 import { silentRuntimeLogger, type RuntimeLogger } from "../../logging";
@@ -53,7 +54,7 @@ export interface McpOAuthConnectionStatus {
   expiresAt?: string;
 }
 
-/** Stores per-principal OAuth credentials for remote MCP toolsets. */
+/** Stores encrypted per-principal credentials for remote MCP toolsets. */
 export class McpOAuthService {
   private readonly db: DatabaseSync;
   private readonly key: Buffer;
@@ -65,12 +66,12 @@ export class McpOAuthService {
   constructor(
     filename: string,
     encryptionKey: string,
-    private readonly redirectUri: string,
+    private readonly redirectUri: string | undefined,
     private readonly fetcher: typeof fetch = fetch,
     private readonly logger: RuntimeLogger = silentRuntimeLogger,
   ) {
     this.key = decodeKey(encryptionKey);
-    secureRedirectUri(redirectUri);
+    if (redirectUri) secureRedirectUri(redirectUri);
     if (filename !== ":memory:")
       fs.mkdirSync(path.dirname(path.resolve(filename)), { recursive: true });
     this.db = new DatabaseSync(filename);
@@ -89,6 +90,11 @@ export class McpOAuthService {
       CREATE TABLE IF NOT EXISTS mcp_oauth_connections (
         toolset_name TEXT NOT NULL, principal_id TEXT NOT NULL, encrypted_payload TEXT NOT NULL,
         expires_at INTEGER, updated_at TEXT NOT NULL,
+        PRIMARY KEY (toolset_name, principal_id)
+      );
+      CREATE TABLE IF NOT EXISTS mcp_bearer_connections (
+        toolset_name TEXT NOT NULL, principal_id TEXT NOT NULL,
+        encrypted_payload TEXT NOT NULL, updated_at TEXT NOT NULL,
         PRIMARY KEY (toolset_name, principal_id)
       );
     `);
@@ -307,6 +313,78 @@ export class McpOAuthService {
     this.db
       .prepare(
         "DELETE FROM mcp_oauth_connections WHERE toolset_name = ? AND principal_id = ?",
+      )
+      .run(toolsetName, principalId);
+  }
+
+  /** Stores a user-supplied remote MCP bearer token encrypted at rest. */
+  saveBearerToken(
+    toolsetName: string,
+    principalId: string,
+    token: string,
+  ): McpOAuthConnectionStatus {
+    requirePrincipal(principalId);
+    const value = token.trim();
+    if (!value || value.length > 8192 || /[\r\n]/.test(value))
+      throw new FaimulusError(
+        "MCP_BEARER_TOKEN_INVALID",
+        "MCP connection token must be a non-empty single-line value of at most 8192 characters.",
+        "invalid-input",
+      );
+    const aad = `bearer:${toolsetName}:${principalId}`;
+    const encrypted = this.encrypt(aad, JSON.stringify({ token: value }));
+    this.db
+      .prepare(
+        `INSERT INTO mcp_bearer_connections
+          (toolset_name, principal_id, encrypted_payload, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(toolset_name, principal_id) DO UPDATE SET
+          encrypted_payload = excluded.encrypted_payload,
+          updated_at = excluded.updated_at`,
+      )
+      .run(toolsetName, principalId, encrypted, new Date().toISOString());
+    return { connected: true };
+  }
+
+  /** Returns whether a principal has a stored bearer connection. */
+  bearerStatus(
+    toolsetName: string,
+    principalId: string,
+  ): McpOAuthConnectionStatus {
+    requirePrincipal(principalId);
+    const row = this.db
+      .prepare(
+        `SELECT 1 FROM mcp_bearer_connections
+         WHERE toolset_name = ? AND principal_id = ?`,
+      )
+      .get(toolsetName, principalId);
+    return { connected: Boolean(row) };
+  }
+
+  /** Loads a principal's bearer token from encrypted storage. */
+  bearerToken(toolsetName: string, principalId: string): string | undefined {
+    requirePrincipal(principalId);
+    const row = this.db
+      .prepare(
+        `SELECT encrypted_payload FROM mcp_bearer_connections
+         WHERE toolset_name = ? AND principal_id = ?`,
+      )
+      .get(toolsetName, principalId) as
+      { encrypted_payload: string } | undefined;
+    if (!row) return undefined;
+    const aad = `bearer:${toolsetName}:${principalId}`;
+    const payload = JSON.parse(this.decrypt(aad, row.encrypted_payload)) as {
+      token?: unknown;
+    };
+    return typeof payload.token === "string" ? payload.token : undefined;
+  }
+
+  /** Removes a principal's stored bearer connection. */
+  disconnectBearer(toolsetName: string, principalId: string): void {
+    requirePrincipal(principalId);
+    this.db
+      .prepare(
+        "DELETE FROM mcp_bearer_connections WHERE toolset_name = ? AND principal_id = ?",
       )
       .run(toolsetName, principalId);
   }

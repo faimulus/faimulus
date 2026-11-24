@@ -27,6 +27,9 @@ export interface RemoteExecutionConfiguration {
     name: string;
     url: string;
     headers?: Record<string, string>;
+    startupTimeoutMs?: number;
+    requestTimeoutMs?: number;
+    allowedTools?: string[];
   }>;
   workflows?: Array<{
     name: string;
