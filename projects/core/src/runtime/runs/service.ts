@@ -370,6 +370,10 @@ export class AsyncRunService {
             permissions: claimed.run.permissions,
             authorization: claimed.run.authorization,
             signal: controller.signal,
+            logger: this.options.log.child({
+              asyncRunId: claimed.run.id,
+              originalRequestId: claimed.run.requestId,
+            }),
           },
         );
       } finally {
@@ -645,6 +649,7 @@ export class AsyncRunService {
           permissions: run.permissions,
           authorization: run.authorization,
           signal: controller.signal,
+          logger: log,
         },
       );
       if (controller.signal.aborted) throw new RunCancelledError();

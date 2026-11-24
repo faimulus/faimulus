@@ -49,6 +49,7 @@ export interface ExecutionToolsetCatalogContext {
   permissions?: readonly WorkflowCapability[];
   authorization?: LaunchAuthorization;
   signal?: AbortSignal;
+  logger?: RuntimeLogger;
 }
 
 type McpCredentialService = Pick<McpOAuthService, "accessToken"> &
@@ -365,7 +366,7 @@ export async function createExecutionToolsetCatalog(
   const remote =
     definitions.length === 0
       ? undefined
-      : await createToolsetCatalogFromHttpMcp(localDefinitions);
+      : await createToolsetCatalogFromHttpMcp(localDefinitions, context.logger);
   for (const [name, toolset] of remote?.catalog.entries() ?? [])
     catalog.register(name, toolset);
   for (const [name, unavailableToolset] of unavailable)
@@ -589,7 +590,7 @@ export class WorkflowExecutionService {
             signal,
           ),
         ),
-      { permissions, authorization, signal },
+      { permissions, authorization, signal, logger: log },
     );
   }
 

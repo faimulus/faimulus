@@ -6,6 +6,7 @@ import {
 } from "../catalog";
 import Ajv, { type AnySchema } from "ajv";
 import { FaimulusError } from "../../errors";
+import { silentRuntimeLogger, type RuntimeLogger } from "../../runtime/logging";
 
 interface JsonRpcRequest {
   jsonrpc: "2.0";
@@ -58,7 +59,10 @@ class HttpMcpClient {
   private protocolVersion?: string;
   private cachedTools?: readonly ToolDefinition[];
 
-  constructor(private readonly definition: HttpMcpToolsetDefinition) {}
+  constructor(
+    private readonly definition: HttpMcpToolsetDefinition,
+    private readonly logger: RuntimeLogger = silentRuntimeLogger,
+  ) {}
 
   async start(): Promise<void> {
     if (this.started) {
@@ -129,6 +133,17 @@ class HttpMcpClient {
           );
       } catch (error) {
         if (error instanceof FaimulusError) throw error;
+        const validatorError =
+          error instanceof Error ? error.message : String(error);
+        this.logger.error(
+          {
+            toolsetName: this.definition.name,
+            toolName: request.name,
+            inputSchema: schemaShape(tool.inputSchema),
+            validatorError,
+          },
+          "MCP tool input schema could not be compiled",
+        );
         throw new FaimulusError(
           "MCP_TOOL_SCHEMA_INVALID",
           `MCP tool '${request.name}' supplied an invalid input schema.`,
@@ -413,6 +428,74 @@ function parseSseMessages(bodyText: string): unknown[] {
   return messages;
 }
 
+/** Summarizes schema structure without logging descriptions, examples, or enum values. */
+function schemaShape(value: unknown, depth = 0): unknown {
+  if (Array.isArray(value))
+    return {
+      kind: "array",
+      length: value.length,
+      ...(depth < 5
+        ? {
+            items: value
+              .slice(0, 12)
+              .map((item) => schemaShape(item, depth + 1)),
+          }
+        : {}),
+    };
+  if (!isRecord(value))
+    return {
+      kind: value === null ? "null" : typeof value,
+      ...(typeof value === "boolean" ? { value } : {}),
+    };
+
+  const shape: Record<string, unknown> = {
+    kind: "object",
+    keys: Object.keys(value).slice(0, 60),
+  };
+  if (typeof value["$schema"] === "string") shape["$schema"] = value["$schema"];
+  const schemaType = value["type"];
+  if (
+    typeof schemaType === "string" ||
+    (Array.isArray(schemaType) &&
+      schemaType.every((item) => typeof item === "string"))
+  )
+    shape["type"] = schemaType;
+  if (depth >= 5) return shape;
+
+  for (const key of [
+    "properties",
+    "patternProperties",
+    "$defs",
+    "definitions",
+  ]) {
+    const nested = value[key];
+    if (!isRecord(nested)) continue;
+    const entries = Object.entries(nested).slice(0, 40);
+    shape[key] = Object.fromEntries(
+      entries.map(([name, child]) => [name, schemaShape(child, depth + 1)]),
+    );
+    if (Object.keys(nested).length > entries.length)
+      shape[key + "Truncated"] = true;
+  }
+  for (const key of [
+    "items",
+    "additionalItems",
+    "additionalProperties",
+    "propertyNames",
+    "contains",
+    "not",
+    "if",
+    "then",
+    "else",
+    "allOf",
+    "anyOf",
+    "oneOf",
+  ]) {
+    if (key in value) shape[key] = schemaShape(value[key], depth + 1);
+  }
+  return shape;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -432,13 +515,17 @@ class HttpMcpToolsetAdapter implements Toolset {
 /** Creates toolset catalog from HTTP MCP. */
 export async function createToolsetCatalogFromHttpMcp(
   definitions: readonly HttpMcpToolsetDefinition[],
+  logger: RuntimeLogger = silentRuntimeLogger,
 ): Promise<CreateHttpMcpToolsetCatalogResult> {
   const catalog = new ToolsetCatalog();
   const clients: HttpMcpClient[] = [];
 
   try {
     for (const definition of definitions) {
-      const client = new HttpMcpClient(definition);
+      const client = new HttpMcpClient(
+        definition,
+        logger.child({ toolsetName: definition.name }),
+      );
       await client.start();
       clients.push(client);
       catalog.register(definition.name, new HttpMcpToolsetAdapter(client));
