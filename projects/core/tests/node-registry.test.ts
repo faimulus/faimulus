@@ -17,6 +17,7 @@ const builtInTypes = [
   "memory-file-read",
   "agent-request",
   "tool-call",
+  "tool-call-batch",
   "interaction-input",
   "workflow",
 ];
@@ -62,6 +63,9 @@ describe("built-in node registry", () => {
         executionMode: "sequential",
         cycle: "participant",
       });
+    expect(registry.get("tool-call-batch")).toMatchObject({
+      executionMode: "sequential",
+    });
   });
 
   it("does not retain the obsolete interaction node alias", () => {

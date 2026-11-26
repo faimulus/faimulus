@@ -107,6 +107,7 @@ export type WorkflowNode =
   | MemoryFileReadNodeDef
   | AgentRequestNodeDef
   | ToolCallNodeDef
+  | ToolCallBatchNodeDef
   | InteractionInputNodeDef
   | WorkflowNodeDef;
 
@@ -206,6 +207,7 @@ import type {
   StoreReadNodeDef,
   StoreSaveNodeDef,
   ToolCallNodeDef,
+  ToolCallBatchNodeDef,
   WorkflowNodeDef,
 } from "../nodes";
 
@@ -232,5 +234,6 @@ export type {
   StoreReadNodeDef,
   StoreSaveNodeDef,
   ToolCallNodeDef,
+  ToolCallBatchNodeDef,
   WorkflowNodeDef,
 } from "../nodes";

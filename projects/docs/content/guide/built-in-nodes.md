@@ -35,3 +35,5 @@ The host supplies allowed schemes, hosts, and ports plus a secret resolver. Auth
 ## Branching
 
 `condition`, `ai-router`, and `agent-request` emit routes consumed by matching connections. Unknown AI routes fail rather than silently choosing a branch. Provide a condition default when “no match” is valid behavior.
+
+The tool-call-batch node accepts an ordered calls array of { tool, arguments }, executes each call sequentially, and returns results in the same order. It requires an allow policy for every item and stops on any missing, denied, approval-required, or failed call.

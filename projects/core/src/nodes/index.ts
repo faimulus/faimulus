@@ -14,6 +14,7 @@ import { memoryFileWriteNodeDefinition } from "./memory-file-write";
 import { memoryFileReadNodeDefinition } from "./memory-file-read";
 import { agentRequestNodeDefinition } from "./agent-request";
 import { toolCallNodeDefinition } from "./tool-call";
+import { toolCallBatchNodeDefinition } from "./tool-call-batch";
 import { interactionInputNodeDefinition } from "./interaction-input";
 import { workflowNodeDefinition } from "./workflow";
 
@@ -37,6 +38,7 @@ export const builtInNodeDefinitions = [
   memoryFileReadNodeDefinition,
   agentRequestNodeDefinition,
   toolCallNodeDefinition,
+  toolCallBatchNodeDefinition,
   interactionInputNodeDefinition,
   workflowNodeDefinition,
 ] as unknown as NodeTypeDefinition[];
@@ -67,5 +69,6 @@ export type { MemoryFileWriteNodeDef } from "./memory-file-write";
 export type { MemoryFileReadNodeDef } from "./memory-file-read";
 export type { AgentRequestNodeDef } from "./agent-request";
 export type { ToolCallNodeDef } from "./tool-call";
+export type { ToolCallBatchNodeDef } from "./tool-call-batch";
 export type { InteractionInputNodeDef } from "./interaction-input";
 export type { WorkflowNodeDef } from "./workflow";

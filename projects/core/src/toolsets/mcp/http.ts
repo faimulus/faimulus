@@ -5,6 +5,7 @@ import {
   type ToolDefinition,
 } from "../catalog";
 import Ajv, { type AnySchema } from "ajv";
+import Ajv2020 from "ajv/dist/2020";
 import { FaimulusError } from "../../errors";
 import { silentRuntimeLogger, type RuntimeLogger } from "../../runtime/logging";
 
@@ -51,6 +52,9 @@ export interface CreateHttpMcpToolsetCatalogResult {
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 10_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
+const DRAFT_07_SCHEMA_URI = "http://json-schema.org/draft-07/schema";
+const DRAFT_2020_12_SCHEMA_URI =
+  "https://json-schema.org/draft/2020-12/schema";
 
 class HttpMcpClient {
   private nextRequestId = 1;
@@ -121,9 +125,7 @@ class HttpMcpClient {
       );
     if (tool.inputSchema !== undefined) {
       try {
-        const validate = new Ajv({ allErrors: true, strict: false }).compile(
-          tool.inputSchema as AnySchema,
-        );
+        const validate = compileMcpInputSchema(tool.inputSchema);
         if (!validate(request.arguments))
           throw new FaimulusError(
             "MCP_TOOL_ARGUMENTS_INVALID",
@@ -426,6 +428,29 @@ function parseSseMessages(bodyText: string): unknown[] {
   }
   dispatch();
   return messages;
+}
+
+/** Compiles MCP schemas with the validator matching their declared dialect. */
+function compileMcpInputSchema(schema: unknown) {
+  const dialect = isRecord(schema) ? schema["$schema"] : undefined;
+  const options = { allErrors: true, strict: false };
+
+  if (dialect === undefined)
+    return new Ajv(options).compile(schema as AnySchema);
+  if (typeof dialect !== "string")
+    throw new Error("MCP input schema '$schema' must be a string.");
+
+  const normalizedDialect = dialect.replace(/#$/, "");
+  if (normalizedDialect === DRAFT_07_SCHEMA_URI)
+    return new Ajv(options).compile(schema as AnySchema);
+  if (normalizedDialect === DRAFT_2020_12_SCHEMA_URI)
+    return new Ajv2020(options).compile(schema as AnySchema);
+
+  throw new Error(
+    "Unsupported MCP input schema dialect '" +
+      dialect +
+      "'. Supported dialects: draft-07, draft-2020-12.",
+  );
 }
 
 /** Summarizes schema structure without logging descriptions, examples, or enum values. */

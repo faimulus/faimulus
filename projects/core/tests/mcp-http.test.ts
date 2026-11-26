@@ -2,6 +2,7 @@ import http from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { createToolsetCatalogFromHttpMcp } from "../src";
 import { FaimulusError } from "../src/errors";
+import type { RuntimeLogger } from "../src/runtime/logging";
 
 const activeClosers: Array<() => Promise<void>> = [];
 
@@ -12,6 +13,7 @@ afterEach(async () => {
 interface FakeServerOptions {
   mode?: "ok" | "slow" | "malformed" | "tool-error";
   requireBearer?: string;
+  inputSchema?: unknown;
 }
 
 async function startFakeHttpMcpServer(options: FakeServerOptions = {}) {
@@ -70,7 +72,7 @@ async function startFakeHttpMcpServer(options: FakeServerOptions = {}) {
           {
             name: "filesystem_echo",
             description: "Echo args",
-            inputSchema: {
+            inputSchema: options.inputSchema ?? {
               type: "object",
               additionalProperties: false,
               required: ["path"],
@@ -213,6 +215,133 @@ describe("createToolsetCatalogFromHttpMcp", () => {
       code: "MCP_TOOL_ARGUMENTS_INVALID",
       category: "invalid-input",
     });
+    expect(server.calls.map(({ method }) => method)).not.toContain(
+      "tools/call",
+    );
+  });
+
+  it("validates draft 2020-12 schemas and invokes the selected MCP tool", async () => {
+    const inputSchema = {
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      type: "object",
+      additionalProperties: false,
+      required: ["query"],
+      properties: {
+        query: {
+          anyOf: [{ type: "string" }, { type: "null" }],
+        },
+      },
+    };
+    const server = await startFakeHttpMcpServer({ inputSchema });
+    const setup = await createToolsetCatalogFromHttpMcp([
+      { name: "filesystem", url: server.url },
+    ]);
+    activeClosers.push(setup.close);
+
+    const result = await setup.catalog.get("filesystem").callTool({
+      name: "filesystem_echo",
+      arguments: { query: "energetika" },
+    });
+
+    expect(result).toMatchObject({ args: { query: "energetika" } });
+    expect(server.calls.map(({ method }) => method)).toContain("tools/call");
+  });
+
+  it("rejects invalid arguments against draft 2020-12 before calling the tool", async () => {
+    const server = await startFakeHttpMcpServer({
+      inputSchema: {
+        $schema: "https://json-schema.org/draft/2020-12/schema",
+        type: "object",
+        additionalProperties: false,
+        required: ["query"],
+        properties: { query: { type: "string" } },
+      },
+    });
+    const setup = await createToolsetCatalogFromHttpMcp([
+      { name: "filesystem", url: server.url },
+    ]);
+    activeClosers.push(setup.close);
+
+    await expect(
+      setup.catalog.get("filesystem").callTool({
+        name: "filesystem_echo",
+        arguments: { query: 42 },
+      }),
+    ).rejects.toMatchObject({
+      code: "MCP_TOOL_ARGUMENTS_INVALID",
+      category: "invalid-input",
+    });
+    expect(server.calls.map(({ method }) => method)).not.toContain(
+      "tools/call",
+    );
+  });
+
+  it("keeps explicit draft-07 schemas supported", async () => {
+    const server = await startFakeHttpMcpServer({
+      inputSchema: {
+        $schema: "http://json-schema.org/draft-07/schema#",
+        type: "object",
+        properties: { path: { type: "string" } },
+      },
+    });
+    const setup = await createToolsetCatalogFromHttpMcp([
+      { name: "filesystem", url: server.url },
+    ]);
+    activeClosers.push(setup.close);
+
+    await expect(
+      setup.catalog.get("filesystem").callTool({
+        name: "filesystem_echo",
+        arguments: { path: "/data" },
+      }),
+    ).resolves.toMatchObject({ args: { path: "/data" } });
+  });
+
+  it("reports unsupported schema dialects in safe diagnostics", async () => {
+    const dialect = "https://json-schema.org/draft/2019-09/schema";
+    const diagnostics: Record<string, unknown>[] = [];
+    let logger!: RuntimeLogger;
+    logger = {
+      debug: () => undefined,
+      info: () => undefined,
+      warn: () => undefined,
+      error: (context) => diagnostics.push(context),
+      child: () => logger,
+    };
+    const server = await startFakeHttpMcpServer({
+      inputSchema: { $schema: dialect, type: "object" },
+    });
+    const setup = await createToolsetCatalogFromHttpMcp(
+      [{ name: "filesystem", url: server.url }],
+      logger,
+    );
+    activeClosers.push(setup.close);
+
+    await expect(
+      setup.catalog.get("filesystem").callTool({
+        name: "filesystem_echo",
+        arguments: { query: "energetika" },
+      }),
+    ).rejects.toMatchObject({
+      code: "MCP_TOOL_SCHEMA_INVALID",
+      cause: {
+        message:
+          "Unsupported MCP input schema dialect '" +
+          dialect +
+          "'. Supported dialects: draft-07, draft-2020-12.",
+      },
+    });
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]).toMatchObject({
+      toolsetName: "filesystem",
+      toolName: "filesystem_echo",
+      inputSchema: { $schema: dialect },
+      validatorError:
+        "Unsupported MCP input schema dialect '" +
+        dialect +
+        "'. Supported dialects: draft-07, draft-2020-12.",
+    });
+    expect(diagnostics[0]).not.toHaveProperty("arguments");
     expect(server.calls.map(({ method }) => method)).not.toContain(
       "tools/call",
     );
