@@ -16,6 +16,7 @@ import {
   type AsyncExecutionSlot,
 } from "./dispatcher";
 import { DebugGate, RunCancelledError } from "./debug-gate";
+import { INLINE_RUN_REQUEST_PREFIX } from "./model";
 import type {
   AsyncRunRecord,
   CreateAsyncRun,
@@ -175,6 +176,23 @@ export class AsyncRunService {
     if (event) this.options.eventHub.broadcast(event);
     this.wake();
     return run;
+  }
+
+  /**
+   * Records and executes a run immediately for a caller that waits for the
+   * outcome. It bypasses queue capacity so nested synchronous calls cannot
+   * starve each other.
+   */
+  async runInline(values: CreateAsyncRun): Promise<AsyncRunRecord> {
+    const run = await this.options.store.enqueue({
+      ...values,
+      requestId: `${INLINE_RUN_REQUEST_PREFIX}${values.requestId}`,
+      callbackUrl: undefined,
+      debug: false,
+      startRunning: true,
+    });
+    await this.dispatcher.executeInline(run);
+    return (await this.options.store.find(run.id)) ?? run;
   }
 
   /** Releases the current debug pause for the requested run. */

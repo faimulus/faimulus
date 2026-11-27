@@ -196,16 +196,25 @@ function inputField(
 export function workflowGraphDescriptor(
   id: string,
   workflow: WorkflowDocument,
-  request: NonNullable<DiscoveredWorkflow["manifest"]["webhook"]>["request"],
+  webhookRequest:
+    | NonNullable<DiscoveredWorkflow["manifest"]["webhook"]>["request"]
+    | undefined,
   environment: Record<string, string | undefined> = process.env,
+  scheduleInputSchema?: { fields?: WebhookJsonInputField[] },
 ): WorkflowGraphDescriptor {
+  // Workflows without a webhook are described as JSON-input workflows so the
+  // same graph and run views work for scheduled or tool-only workflows.
+  const request = webhookRequest ?? {
+    type: "json" as const,
+    inputSchema: scheduleInputSchema,
+  };
   const inputSchema =
     request.type === "json" || request.type === "multipart"
       ? request.inputSchema
       : undefined;
   const inputFields = inputSchema?.fields?.length
     ? inputSchema.fields.map((field) => inputField(field, environment))
-    : request.type === "json"
+    : request.type === "json" && webhookRequest
       ? collectWorkflowInputFields(workflow).map((name) => ({
           name,
           type: "text" as const,

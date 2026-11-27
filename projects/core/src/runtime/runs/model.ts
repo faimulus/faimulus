@@ -113,7 +113,12 @@ export interface CreateAsyncRun {
   permissions?: WorkflowCapability[];
   authorization?: LaunchAuthorization;
   sessionId?: string;
+  /** Creates the run already claimed so only the caller executes it. */
+  startRunning?: boolean;
 }
+
+/** Request ID prefix for runs executed inline for a waiting synchronous caller. */
+export const INLINE_RUN_REQUEST_PREFIX = "inline:";
 
 /**
  * Persisted representation and lifecycle of an interaction request

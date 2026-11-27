@@ -93,6 +93,8 @@ export interface WorkflowWebhookManifest {
     async?: boolean;
   };
   request: WebhookRequest;
+  /** Records synchronous calls as inspectable runs. Defaults to true. */
+  recordRuns?: boolean;
   responses?: {
     configuration?: WebhookErrorResponse;
     dependency?: WebhookErrorResponse;
@@ -429,6 +431,7 @@ const workflowManifestSchema = z
             async: z.boolean().optional(),
           })
           .strict(),
+        recordRuns: z.boolean().optional(),
         request: webhookRequestSchema,
         responses: z
           .object({

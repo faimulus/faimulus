@@ -17,6 +17,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Added provider-reported AI credit usage to each `agent-request` node in async run snapshots while preserving the run-level aggregate.
 - Added runtime workflow reload through `application.workflows.reload()` and the protected `POST /api/workflows/reload` endpoint. Reloads replace workflows atomically, and active runs keep their current workflow snapshot.
 - Added environment-backed defaults for webhook input fields, including prefilled webhook form values.
+- Added trigger-independent `GET /api/workflows`, `GET /api/workflows/:id/graph`, `GET /api/workflows/:id/runs`, and authenticated `GET /api/workflows/:id/runs/history`, so scheduled and tool-only workflows can be inspected like webhook workflows.
+- Added recording of synchronous webhook calls as inspectable runs. They execute inline, outside queue capacity, and can opt out with `webhook.recordRuns: false`.
 
 ### Fixed
 

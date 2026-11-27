@@ -4,6 +4,7 @@ import type { InteractionRequestSettings } from "../../workflow/contracts";
 import { FaimulusError, normalizeError } from "../../errors";
 import { workflowReferenceKey } from "../../workflow/path";
 import type { AsyncRunService } from "../runs/service";
+import { DEFAULT_INTERACTION_REQUEST_SETTINGS } from "../runs/interaction-settings";
 import type { RuntimeLogger } from "../logging";
 import { logWorkflowFinish, logWorkflowStart } from "./logging";
 import type { WorkflowExecutionService } from "./service";
@@ -94,6 +95,27 @@ export class WorkflowLaunchService {
         message: "Workflow execution failed.",
       });
     }
+  }
+
+  /**
+   * Executes a workflow for a waiting caller while recording it as a run, so
+   * the graph, node states and events can be inspected afterwards.
+   */
+  executeRecorded(
+    workflowId: string,
+    input: unknown,
+    options: WorkflowExecuteOptions & { requestId: string },
+  ) {
+    const workflow = this.get(workflowId);
+    return this.asyncRuns.runInline({
+      workflowReference: workflowReferenceKey(workflow),
+      input,
+      requestId: options.requestId,
+      authorization: options.authorization,
+      sessionId: options.sessionId,
+      permissions: workflow.manifest.permissions?.tools ?? [],
+      interactionRequest: DEFAULT_INTERACTION_REQUEST_SETTINGS,
+    });
   }
 
   enqueue(workflowId: string, input: unknown, options: WorkflowEnqueueOptions) {

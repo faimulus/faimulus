@@ -30,6 +30,14 @@ Set this bearer token through `APPLICATION_API_KEY` in the server environment.
 
 Manifest response mappings turn configuration, dependency, workflow, and fallback failures into stable public HTTP status/code/message triples. Preserve `x-request-id` when reporting a failure.
 
+## Workflow catalog
+
+`GET /api/workflows` lists every discovered workflow with its `triggers` (`webhook`, `schedule`, `tool`), whether or not it declares a webhook. `GET /api/workflows/:id/graph`, `GET /api/workflows/:id/runs`, and `GET /api/workflows/:id/runs/history` mirror the webhook equivalents for any workflow, so runs started by schedules can be found and opened through `GET /api/runs/:id`. Workflows without a webhook describe their inputs from the schedule input schema.
+
+## Synchronous webhook runs
+
+Synchronous webhook calls are recorded as runs, so their graph state, events, and exports are available for the run retention period. They execute inline and do not wait for async queue capacity, so a synchronous workflow can call another synchronous workflow without deadlocking a small queue. A run interrupted by a server restart is marked failed instead of being replayed. Set `webhook.recordRuns: false` in the manifest for high-volume internal calls that do not need history.
+
 ## Completion callbacks
 
 Callbacks must be HTTPS, match `ASYNC_CALLBACK_ALLOWED_HOSTS`, and resolve to public addresses. Terminal bodies are HMAC-SHA256 signed in `X-Faimulus-Signature` using `ASYNC_CALLBACK_SECRET`. Delivery retries five times; polling responses expose delivery state and the last error.

@@ -237,6 +237,7 @@ export function registerWebhookRoutes(
           parsed.input,
           request.log,
           authorization,
+          request.id,
           headerValue(request.headers["x-session-id"]),
         );
         return result.ok
@@ -265,11 +266,11 @@ export function registerWebhookRoutes(
   );
 }
 
-function encodeHistoryCursor(cursor: RunHistoryCursor): string {
+export function encodeHistoryCursor(cursor: RunHistoryCursor): string {
   return Buffer.from(JSON.stringify(cursor), "utf8").toString("base64url");
 }
 
-function decodeHistoryCursor(value: string): RunHistoryCursor {
+export function decodeHistoryCursor(value: string): RunHistoryCursor {
   try {
     const parsed = JSON.parse(
       Buffer.from(value, "base64url").toString("utf8"),
@@ -309,15 +310,26 @@ async function executeSync(
   input: unknown,
   log: FastifyBaseLogger,
   authorization: LaunchAuthorization,
+  requestId: string,
   sessionId?: string,
 ) {
   const id = workflow.manifest.id;
   try {
-    const result = await launches.execute(id, input, {
-      authorization,
-      sessionId,
-      logger: log,
-    });
+    const result =
+      workflow.manifest.webhook?.recordRuns === false
+        ? await launches.execute(id, input, {
+            authorization,
+            sessionId,
+            logger: log,
+          })
+        : await executeRecorded(
+            launches,
+            id,
+            input,
+            authorization,
+            requestId,
+            sessionId,
+          );
     if (result.status === "failure") {
       const policyCode = envelopeErrorCode(result.finalEnvelope);
       if (
@@ -384,6 +396,29 @@ async function executeSync(
     );
     return { ok: false as const, response };
   }
+}
+
+async function executeRecorded(
+  launches: WorkflowLaunchService,
+  workflowId: string,
+  input: unknown,
+  authorization: LaunchAuthorization,
+  requestId: string,
+  sessionId?: string,
+) {
+  const run = await launches.executeRecorded(workflowId, input, {
+    authorization,
+    sessionId,
+    requestId,
+  });
+  if (run.result) return run.result;
+  // A run without a result failed before or outside the workflow itself; keep
+  // the category so configuration and dependency problems map to their responses.
+  throw new FaimulusError(
+    run.error?.code ?? "WORKFLOW_FAILED",
+    run.error?.message ?? "The workflow could not be completed.",
+    run.error?.category ?? "internal",
+  );
 }
 
 function responseFor(

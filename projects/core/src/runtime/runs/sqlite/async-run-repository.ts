@@ -60,17 +60,19 @@ export class SqliteAsyncRunRepository {
     const inserted = this.db
       .prepare(
         `INSERT INTO async_runs
-      (id, flow_path, input_json, status, request_id, created_at, updated_at, callback_url, callback_status, callback_attempts, callback_next_attempt_at, debug, schedule_id, scheduled_for, source_key, integration_id, channel_instance_id, message_id, interaction_request_json, permissions_json, authorization_json, session_id)
-      VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (id, flow_path, input_json, status, request_id, created_at, updated_at, started_at, callback_url, callback_status, callback_attempts, callback_next_attempt_at, debug, schedule_id, scheduled_for, source_key, integration_id, channel_instance_id, message_id, interaction_request_json, permissions_json, authorization_json, session_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(source_key) WHERE source_key IS NOT NULL DO NOTHING`,
       )
       .run(
         id,
         values.workflowReference,
         JSON.stringify(values.input),
+        values.startRunning ? "running" : "queued",
         values.requestId,
         now,
         now,
+        values.startRunning ? now : null,
         values.callbackUrl ?? null,
         values.callbackUrl ? "pending" : null,
         values.callbackUrl ? now : null,
@@ -418,6 +420,20 @@ export class SqliteAsyncRunRepository {
 
   /** Requeues runs whose in-memory workers disappeared during process shutdown. */
   async recoverRunning(): Promise<number> {
+    // Inline runs belong to a caller that disappeared with the process;
+    // replaying them could repeat side effects nobody is waiting for.
+    const interrupted = JSON.stringify({
+      code: "RUN_INTERRUPTED",
+      category: "internal",
+      message: "The run was interrupted by a server restart.",
+    });
+    const finished = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE async_runs SET status = 'failure', error_json = ?, updated_at = ?, finished_at = ?, pause_state_json = NULL
+        WHERE status IN ('running','paused') AND request_id LIKE 'inline:%'`,
+      )
+      .run(interrupted, finished, finished);
     const result = this.db
       .prepare(
         "UPDATE async_runs SET status = 'queued', pause_state_json = NULL, updated_at = ? WHERE status IN ('running','paused')",

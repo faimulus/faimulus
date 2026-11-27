@@ -39,6 +39,7 @@ import { LaunchAuthorizationTokens } from "./runtime/authorization/tokens";
 import { registerAuthorizationRoutes } from "./runtime/authorization/routes";
 import { registerMemoryRoutes } from "./routes/memory";
 import { registerWorkflowRoutes } from "./routes/workflows";
+import { registerWorkflowCatalogRoutes } from "./routes/workflow-catalog";
 
 export type { BuildAppOptions, ServerHttpOptions } from "./config";
 
@@ -276,6 +277,12 @@ export async function buildApp(
     runStore,
     authorizationStore,
     trustedIdentityHeader: config.trustedIdentityHeader,
+    environment: buildOptions.runtime?.environment ?? process.env,
+  });
+  registerWorkflowCatalogRoutes(app, {
+    workflows: discoveredWorkflows,
+    runStore,
+    authorizationStore,
     environment: buildOptions.runtime?.environment ?? process.env,
   });
   registerWorkflowRoutes(app, {

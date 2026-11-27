@@ -203,6 +203,16 @@ export class AsyncDispatcher {
     this.scheduleTick();
   }
 
+  /** Executes an already running run outside the queue and settles it. */
+  async executeInline(run: AsyncRunRecord): Promise<void> {
+    const task = this.execute(run, {
+      release: () => undefined,
+      acquire: async () => undefined,
+    }).finally(() => this.tasks.delete(task));
+    this.tasks.add(task);
+    await task;
+  }
+
   /** Stops the async dispatcher and waits for active work to settle. */
   async stop(): Promise<void> {
     this.stopped = true;

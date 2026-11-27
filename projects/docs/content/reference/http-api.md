@@ -54,6 +54,17 @@ Request shape is manifest-specific JSON or multipart form data. Async acceptance
 
 Terminal run history requires `Authorization: Bearer <api-key>` and accepts optional `limit` (1–500, default 100) and opaque `cursor` query parameters. It returns `{ runs, nextCursor }`; use the next cursor until it is `null`.
 
+## Workflow catalog
+
+| Method | Path                               | Result                                                     |
+| ------ | ---------------------------------- | ---------------------------------------------------------- |
+| `GET`  | `/api/workflows`                   | All workflows with `triggers` (webhook, schedule, tool)    |
+| `GET`  | `/api/workflows/:id/graph`         | Workflow graph for any workflow, with or without a webhook |
+| `GET`  | `/api/workflows/:id/runs`          | Active runs for that workflow                              |
+| `GET`  | `/api/workflows/:id/runs/history`  | Authenticated, paginated terminal run history              |
+
+Synchronous webhook calls are recorded as runs unless the manifest sets `webhook.recordRuns: false`.
+
 Example multipart request:
 
 ```http
