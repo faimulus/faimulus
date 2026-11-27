@@ -14,11 +14,16 @@ interface FakeServerOptions {
   mode?: "ok" | "slow" | "malformed" | "tool-error";
   requireBearer?: string;
   inputSchema?: unknown;
+  leaveNotificationBodyOpen?: boolean;
 }
 
 async function startFakeHttpMcpServer(options: FakeServerOptions = {}) {
   const calls: Array<{ method: string; headers: http.IncomingHttpHeaders }> =
     [];
+  let resolveNotificationClosed: () => void;
+  const notificationClosed = new Promise<void>((resolve) => {
+    resolveNotificationClosed = resolve;
+  });
   const server = http.createServer(async (request, response) => {
     if (request.method !== "POST") {
       response.writeHead(405).end();
@@ -47,7 +52,12 @@ async function startFakeHttpMcpServer(options: FakeServerOptions = {}) {
     calls.push({ method: payload.method, headers: request.headers });
 
     if (payload.method === "notifications/initialized") {
-      response.writeHead(202).end();
+      if (options.leaveNotificationBodyOpen) {
+        response.once("close", resolveNotificationClosed);
+        response.writeHead(202).flushHeaders();
+      } else {
+        response.writeHead(202).end();
+      }
       return;
     }
 
@@ -133,6 +143,7 @@ async function startFakeHttpMcpServer(options: FakeServerOptions = {}) {
   return {
     url: `http://127.0.0.1:${address.port}/mcp`,
     calls,
+    notificationClosed,
   };
 }
 
@@ -181,6 +192,21 @@ describe("createToolsetCatalogFromHttpMcp", () => {
     expect(server.calls[0]?.headers.authorization).toBe("Bearer secret");
     expect(server.calls[1]?.headers["mcp-session-id"]).toBe("session-123");
     expect(server.calls[1]?.headers["mcp-protocol-version"]).toBe("2025-06-18");
+  });
+
+  it("cancels an open notification acknowledgment body and discovers tools", async () => {
+    const server = await startFakeHttpMcpServer({
+      leaveNotificationBodyOpen: true,
+    });
+    const setup = await createToolsetCatalogFromHttpMcp([
+      { name: "filesystem", url: server.url, requestTimeoutMs: 1_000 },
+    ]);
+    activeClosers.push(setup.close);
+
+    expect(await setup.catalog.get("filesystem").listTools()).toEqual([
+      expect.objectContaining({ name: "filesystem_echo" }),
+    ]);
+    await server.notificationClosed;
   });
 
   it("reports authentication failures without returning the credential", async () => {

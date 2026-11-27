@@ -325,6 +325,12 @@ class HttpMcpClient {
         );
       }
 
+      if (!("id" in payload) && response.status === 202) {
+        // An accepted notification has no JSON-RPC response to consume.
+        void response.body?.cancel().catch(() => undefined);
+        return undefined;
+      }
+
       const bodyText = await response.text();
       if (bodyText.trim().length === 0) {
         if (allowEmptyBody) {
