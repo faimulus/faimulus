@@ -8,20 +8,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
-- Added encrypted per-user OAuth 2.0 connections for remote MCP discovery and declared workflow tool calls, including Dynamic Client Registration, protected connection routes, and trusted identity propagation. Workflows report missing connections when the tool is invoked.
+- Added encrypted per-user OAuth 2.0 and bearer-token connections for remote MCP discovery and declared workflow tool calls, with protected connection routes and trusted identity propagation. OAuth supports both Dynamic Client Registration and pre-registered clients. Workflows report missing connections when the tool is invoked.
 - Added support for SSE-encoded JSON-RPC responses from streamable HTTP MCP servers.
 - Added JSON Schema Draft 2020-12 support for validating tool arguments from streamable HTTP MCP servers.
+- Added `<toolset>/*` workflow capabilities for dynamically discovered tools, subject to host tool policies. HTTP MCP toolsets can also configure a discovery allowlist and separate startup and request timeouts.
 - Added the `tool-call-batch` workflow node to execute declared tool calls sequentially and return results in input order. Each call requires an allow policy, and the batch stops if a call cannot proceed or fails.
 - Added redacted JSON and ZIP exports for durable runs, plus authenticated cursor-paginated terminal webhook run history.
-- Added opt-in workflow failure diagnostics in structured logs with `LOG_DIAGNOSTICS=true`.
+- Added opt-in workflow failure diagnostics in structured logs with `LOG_DIAGNOSTICS=true`, plus diagnostic logging for MCP OAuth connections and tool input schema failures.
 - Added provider-reported AI credit usage to each `agent-request` node in async run snapshots while preserving the run-level aggregate.
 - Added runtime workflow reload through `application.workflows.reload()` and the protected `POST /api/workflows/reload` endpoint. Reloads replace workflows atomically, and active runs keep their current workflow snapshot.
+- Added `POST /api/workflows/validate` for authenticated callers to check workflow packages and receive validation issues before publishing.
 - Added environment-backed defaults for webhook input fields, including prefilled webhook form values.
+- Added `HTTP_ALLOWED_PRIVATE_HOSTS` to let HTTP request nodes reach explicitly listed private-network hostnames.
 - Added trigger-independent `GET /api/workflows`, `GET /api/workflows/:id/graph`, `GET /api/workflows/:id/runs`, and authenticated `GET /api/workflows/:id/runs/history`, so scheduled and tool-only workflows can be inspected like webhook workflows.
 - Added recording of synchronous webhook calls as inspectable runs. They execute inline, outside queue capacity, and can opt out with `webhook.recordRuns: false`.
 
+### Changed
+
+- **Breaking for core integrators:** Custom `RunStore` implementations must provide `findTerminalByWorkflowReferencePrefix` for paginated run history. The `LocalFaimulusClient` constructor now takes a workflow getter, and custom `FaimulusApplication` implementations must provide `workflows.reload()`.
+- HTTP MCP tool calls now surface remote `isError` results as workflow failures with the tool's error details. MCP failures distinguish authentication, transport, timeout, protocol, and tool execution errors.
+
 ### Fixed
 
+- Handled HTTP `202 Accepted` responses to MCP notifications without waiting for a JSON-RPC response body.
+- Propagated run cancellation to in-flight MCP tool calls, including after a workflow resumes.
 - Preserved the secret resolver and HTTP policy and transport when resuming workflows, allowing HTTP request nodes after an interaction checkpoint to use their configured authentication and network settings.
 - Preserved parallel branches and joins in acyclic workflows containing agent, tool, interaction, or nested workflow nodes, including suspension and resume without repeating completed requests.
 

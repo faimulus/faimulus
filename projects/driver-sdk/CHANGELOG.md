@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Added an optional `signal` to `ToolCallRequest` so toolset drivers can cancel in-flight calls.
+- Added an optional `onUsage` callback to `AgentTurnRequest` so AI providers can report usage for agent turns.
+
 ## [0.1.3] - 2026-08-07
 
 ### Added
