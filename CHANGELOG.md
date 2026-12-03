@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-03
+
 ### Added
 
 - Added encrypted per-user OAuth 2.0 and bearer-token connections for remote MCP discovery and declared workflow tool calls, with protected connection routes and trusted identity propagation. OAuth supports both Dynamic Client Registration and pre-registered clients. Workflows report missing connections when the tool is invoked.
@@ -103,7 +105,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Published the initial coordinated Faimulus core, server, and documentation release.
 - Added tag-driven application and driver SDK release tooling.
 
-[Unreleased]: https://github.com/faimulus/faimulus/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/faimulus/faimulus/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/faimulus/faimulus/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/faimulus/faimulus/compare/v0.1.6...v0.2.0
 [0.1.6]: https://github.com/faimulus/faimulus/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/faimulus/faimulus/compare/v0.1.4...v0.1.5
