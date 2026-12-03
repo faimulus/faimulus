@@ -38,7 +38,9 @@ describe("workflow validation route", () => {
     const app = Fastify();
     apps.push(app);
     const authorizationStore = {
-      authenticateApiKey: vi.fn(() => ({ principal: { id: "test", type: "user" } })),
+      authenticateApiKey: vi.fn(() => ({
+        principal: { id: "test", type: "user" },
+      })),
     } as unknown as AuthorizationStore;
     const application = {
       workflows: {
@@ -95,7 +97,9 @@ describe("workflow validation route", () => {
   });
 
   it("returns the invalid node field path for required-field failures", async () => {
-    const response = await request(validFlowYaml.replace("    maxSteps: 1\n", ""));
+    const response = await request(
+      validFlowYaml.replace("    maxSteps: 1\n", ""),
+    );
     expect(response.json().issues).toContainEqual(
       expect.objectContaining({ fieldPath: "maxSteps" }),
     );
@@ -103,7 +107,10 @@ describe("workflow validation route", () => {
 
   it.each([
     ["bearer", "{ type: bearer, secret: TOKEN }"],
-    ["basic", "{ type: basic, usernameSecret: USER, passwordSecret: PASSWORD }"],
+    [
+      "basic",
+      "{ type: basic, usernameSecret: USER, passwordSecret: PASSWORD }",
+    ],
     ["header", "{ type: header, name: X-Token, secret: TOKEN }"],
   ])("accepts %s HTTP authentication", async (_name, auth) => {
     const flow = `start: request\nnodes:\n  - id: request\n    type: http-request\n    http: { method: GET, auth: ${auth} }\n    input: { url: { value: 'https://example.test' } }\nconnections: []\n`;
@@ -124,7 +131,9 @@ describe("workflow validation route", () => {
     expect(valid.json()).toEqual({ valid: true, issues: [] });
     const invalid = await request(flow);
     expect(invalid.json().valid).toBe(false);
-    expect(invalid.json().issues[0].message).toContain("unknown composable workflow");
+    expect(invalid.json().issues[0].message).toContain(
+      "unknown composable workflow",
+    );
   });
 
   it("rejects unsafe asset paths", async () => {

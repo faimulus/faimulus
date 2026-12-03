@@ -53,8 +53,7 @@ export interface CreateHttpMcpToolsetCatalogResult {
 const DEFAULT_STARTUP_TIMEOUT_MS = 10_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 const DRAFT_07_SCHEMA_URI = "http://json-schema.org/draft-07/schema";
-const DRAFT_2020_12_SCHEMA_URI =
-  "https://json-schema.org/draft/2020-12/schema";
+const DRAFT_2020_12_SCHEMA_URI = "https://json-schema.org/draft/2020-12/schema";
 
 class HttpMcpClient {
   private nextRequestId = 1;

@@ -326,8 +326,7 @@ describe("createToolsetCatalogFromHttpMcp", () => {
   it("reports unsupported schema dialects in safe diagnostics", async () => {
     const dialect = "https://json-schema.org/draft/2019-09/schema";
     const diagnostics: Record<string, unknown>[] = [];
-    let logger!: RuntimeLogger;
-    logger = {
+    const logger: RuntimeLogger = {
       debug: () => undefined,
       info: () => undefined,
       warn: () => undefined,

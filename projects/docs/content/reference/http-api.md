@@ -56,12 +56,12 @@ Terminal run history requires `Authorization: Bearer <api-key>` and accepts opti
 
 ## Workflow catalog
 
-| Method | Path                               | Result                                                     |
-| ------ | ---------------------------------- | ---------------------------------------------------------- |
-| `GET`  | `/api/workflows`                   | All workflows with `triggers` (webhook, schedule, tool)    |
-| `GET`  | `/api/workflows/:id/graph`         | Workflow graph for any workflow, with or without a webhook |
-| `GET`  | `/api/workflows/:id/runs`          | Active runs for that workflow                              |
-| `GET`  | `/api/workflows/:id/runs/history`  | Authenticated, paginated terminal run history              |
+| Method | Path                              | Result                                                     |
+| ------ | --------------------------------- | ---------------------------------------------------------- |
+| `GET`  | `/api/workflows`                  | All workflows with `triggers` (webhook, schedule, tool)    |
+| `GET`  | `/api/workflows/:id/graph`        | Workflow graph for any workflow, with or without a webhook |
+| `GET`  | `/api/workflows/:id/runs`         | Active runs for that workflow                              |
+| `GET`  | `/api/workflows/:id/runs/history` | Authenticated, paginated terminal run history              |
 
 Synchronous webhook calls are recorded as runs unless the manifest sets `webhook.recordRuns: false`.
 

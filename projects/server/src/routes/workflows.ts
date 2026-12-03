@@ -124,47 +124,70 @@ async function validateWorkflowPackage(
     typeof workflow.manifestYaml !== "string" ||
     typeof workflow.flowYaml !== "string" ||
     (workflow.assets !== undefined &&
-      (!workflow.assets || typeof workflow.assets !== "object" || Array.isArray(workflow.assets)))
+      (!workflow.assets ||
+        typeof workflow.assets !== "object" ||
+        Array.isArray(workflow.assets)))
   )
     throw new Error("Workflow validation request is incomplete.");
 
   const totalBytes =
     Buffer.byteLength(workflow.manifestYaml, "utf8") +
     Buffer.byteLength(workflow.flowYaml, "utf8") +
-    Object.entries(workflow.assets ?? {}).reduce((total, [assetPath, content]) => {
-      if (typeof content !== "string")
-        throw new Error(`Workflow asset '${assetPath}' must contain text.`);
-      return total + Buffer.byteLength(content, "utf8");
-    }, 0);
+    Object.entries(workflow.assets ?? {}).reduce(
+      (total, [assetPath, content]) => {
+        if (typeof content !== "string")
+          throw new Error(`Workflow asset '${assetPath}' must contain text.`);
+        return total + Buffer.byteLength(content, "utf8");
+      },
+      0,
+    );
   if (totalBytes > MAX_VALIDATION_BYTES)
     throw new Error("Workflow package exceeds the 20 MB validation limit.");
 
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "faimulus-workflow-validation-"));
+  const root = await fs.mkdtemp(
+    path.join(os.tmpdir(), "faimulus-workflow-validation-"),
+  );
   try {
     const directory = path.join(root, workflow.id);
     await fs.mkdir(directory, { recursive: true });
-    await fs.writeFile(path.join(directory, "manifest.yaml"), workflow.manifestYaml, "utf8");
-    await fs.writeFile(path.join(directory, "flow.yaml"), workflow.flowYaml, "utf8");
+    await fs.writeFile(
+      path.join(directory, "manifest.yaml"),
+      workflow.manifestYaml,
+      "utf8",
+    );
+    await fs.writeFile(
+      path.join(directory, "flow.yaml"),
+      workflow.flowYaml,
+      "utf8",
+    );
     for (const [assetPath, content] of Object.entries(workflow.assets ?? {})) {
       const normalized = assetPath.replaceAll("\\", "/");
       if (
         !normalized ||
         normalized.startsWith("/") ||
         normalized.includes(":") ||
-        normalized.split("/").some((part) => !part || part === "." || part === "..") ||
+        normalized
+          .split("/")
+          .some((part) => !part || part === "." || part === "..") ||
         ["manifest.yaml", "flow.yaml"].includes(normalized.toLowerCase())
       )
         throw new Error(`Workflow asset path '${assetPath}' is unsafe.`);
       const target = path.resolve(directory, normalized);
       const relative = path.relative(directory, target);
       if (relative === ".." || relative.startsWith(`..${path.sep}`))
-        throw new Error(`Workflow asset path '${assetPath}' is outside the package.`);
+        throw new Error(
+          `Workflow asset path '${assetPath}' is outside the package.`,
+        );
       await fs.mkdir(path.dirname(target), { recursive: true });
       await fs.writeFile(target, content, "utf8");
     }
-    const manifest = await loadWorkflowManifest(path.join(directory, "manifest.yaml"));
+    const manifest = await loadWorkflowManifest(
+      path.join(directory, "manifest.yaml"),
+    );
     if (manifest.id !== workflow.id)
-      throw new Error("Workflow manifest ID does not match the requested package ID.");
+      throw new Error(
+        "Workflow manifest ID does not match the requested package ID.",
+      );
     const loaded = await loadWorkflow(path.resolve(directory, manifest.flow), {
       rootDir: directory,
     });
@@ -181,10 +204,9 @@ async function validateWorkflowPackage(
         `Workflow tool name '${manifest.tool.name}' is already registered.`,
       );
     const knownWorkflowNames = new Set(
-      activeWorkflows
-        .flatMap(({ manifest: candidate }) =>
-          candidate.tool ? [candidate.tool.name] : [],
-        ),
+      activeWorkflows.flatMap(({ manifest: candidate }) =>
+        candidate.tool ? [candidate.tool.name] : [],
+      ),
     );
     for (const node of loaded.nodes)
       if (node.type === "workflow" && !knownWorkflowNames.has(node.workflow))
@@ -228,7 +250,10 @@ function validationIssues(error: unknown): WorkflowValidationIssue[] {
           path?: unknown;
         };
         return {
-          message: typeof item.message === "string" ? item.message : "Invalid workflow field.",
+          message:
+            typeof item.message === "string"
+              ? item.message
+              : "Invalid workflow field.",
           ...(Array.isArray(item.path) && item.path.length
             ? { fieldPath: item.path.map(String).join(".") }
             : {}),
@@ -237,7 +262,10 @@ function validationIssues(error: unknown): WorkflowValidationIssue[] {
   }
   return [
     {
-      message: source instanceof Error ? source.message : "Workflow package is invalid.",
+      message:
+        source instanceof Error
+          ? source.message
+          : "Workflow package is invalid.",
     },
   ];
 }
