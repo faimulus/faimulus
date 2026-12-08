@@ -1,0 +1,70 @@
+start: check-calendar
+
+state:
+  meetingProposal:
+    schema:
+      type: object
+      required: [start]
+      properties:
+        start: { type: string }
+  decision:
+    schema: { enum: ["yes", "no"] }
+
+nodes:
+  - id: check-calendar
+    type: tool-call
+    input:
+      tool: { value: calendar/check-availability }
+      arguments: { value: {} }
+    writeState:
+      meetingProposal: { from: output }
+
+  - id: format-approval
+    type: map
+    input:
+      proposal: { fromState: meetingProposal }
+    mapping:
+      template:
+        $expr: "'Schedule the meeting for ' + input.proposal.start + '?'"
+
+  - id: ask-for-approval
+    type: interaction-input
+    input:
+      prompt: { expr: previous.output }
+      choices: { value: ["yes", "no"] }
+    writeState:
+      decision: { from: output }
+
+  - id: route-decision
+    type: condition
+    input:
+      decision: { fromState: decision }
+    conditions:
+      - route: approved
+        expression: input.decision === 'yes'
+    defaultRoute: declined
+
+  - id: create-event
+    type: tool-call
+    input:
+      tool: { value: calendar/create-event }
+      arguments: { fromState: meetingProposal }
+
+  - id: return-declined
+    type: map
+    mapping:
+      template: { created: false }
+
+connections:
+  - from: check-calendar
+    to: format-approval
+  - from: format-approval
+    to: ask-for-approval
+  - from: ask-for-approval
+    to: route-decision
+  - from: route-decision
+    to: create-event
+    route: approved
+  - from: route-decision
+    to: return-declined
+    route: declined

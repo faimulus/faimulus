@@ -6,6 +6,11 @@ Runner protocol version 1 is an authenticated HTTP/NDJSON contract implemented b
 
 `GET /v1/capabilities` returns protocol version, supported node/runtime features, streaming support, and execution constraints. A runner advertises the node types and runtime services available in its own deployment. The server only delegates executions compatible with that response.
 
+Advertise `workflow-state` in `runtimeServices` to accept workflow documents
+with [declared state](../guide/state-and-interaction#declared-workflow-state).
+Without this capability, those documents (including supplied child workflows)
+are not delegated to the runner.
+
 ## Start execution
 
 `POST /v1/executions` accepts:

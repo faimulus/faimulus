@@ -39,6 +39,7 @@ export type InteractionCallback = (
 export interface WorkflowCheckpoint {
   workflow: WorkflowDocument;
   context: WorkflowContext;
+  state?: Record<string, unknown>;
   nodeId: string;
   request: InteractionRequest;
   pendingToolCall?: {
@@ -58,6 +59,7 @@ export interface WorkflowParentFrame {
   workflowName: string;
   workflow: WorkflowDocument;
   context: WorkflowContext;
+  state?: Record<string, unknown>;
   nodeId: string;
   permissions?: WorkflowCapability[];
   authorization?: LaunchAuthorization;

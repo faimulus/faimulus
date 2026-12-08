@@ -68,6 +68,19 @@ function runner(fetchImplementation: typeof fetch) {
 }
 
 describe("HTTP runner adapter", () => {
+  it("delegates declared state only to a runner that advertises support", async () => {
+    const request = executionRequest();
+    request.workflow.state = { result: { schema: true } };
+    request.workflow.nodes[0].writeState = { result: { from: "output" } };
+
+    const legacy = runner(async () => Response.json(capabilities));
+    const stateful = runner(async () =>
+      Response.json({ ...capabilities, runtimeServices: ["workflow-state"] }),
+    );
+    await expect(legacy.canRun(request)).resolves.toBe(false);
+    await expect(stateful.canRun(request)).resolves.toBe(true);
+  });
+
   it("authenticates and caches compatible capabilities", async () => {
     const request = vi.fn(
       async (_url: string | URL | Request, init?: RequestInit) => {

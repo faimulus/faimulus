@@ -63,6 +63,10 @@ Terminal run history requires `Authorization: Bearer <api-key>` and accepts opti
 | `GET`  | `/api/workflows/:id/runs`         | Active runs for that workflow                              |
 | `GET`  | `/api/workflows/:id/runs/history` | Authenticated, paginated terminal run history              |
 
+Workflow graph responses include optional node-level `reads` and `writes`
+arrays for declared state bindings. The arrays contain field names only, not
+the values from any run. They do not change the graph's execution edges.
+
 Synchronous webhook calls are recorded as runs unless the manifest sets `webhook.recordRuns: false`.
 
 Example multipart request:

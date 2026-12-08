@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Added opt-in, schema-validated workflow state with explicit node bindings, checkpoint persistence, and read/write metadata in workflow graphs.
+
 ## [0.2.1] - 2026-12-03
 
 ### Added

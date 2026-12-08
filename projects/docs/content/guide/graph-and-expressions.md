@@ -10,7 +10,12 @@ input:
     value: 42
   derived:
     expr: context.nodes.fetch.output.items
+  proposal:
+    fromState: meetingProposal
 ```
+
+`fromState` is a [declared state](./state-and-interaction#declared-workflow-state)
+binding. It is an alternative to `value` and `expr`, not a JavaScript expression.
 
 Expressions can read these bindings:
 

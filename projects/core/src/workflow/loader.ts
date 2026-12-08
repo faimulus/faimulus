@@ -7,6 +7,7 @@ import type { WorkflowDocument, WorkflowNode } from "./contracts";
 import { NodeRegistry } from "../nodes/registry";
 import { createBuiltInNodeRegistry } from "../nodes";
 import { FaimulusError } from "../errors";
+import { workflowStateSchema } from "./state";
 
 export { createBuiltInNodeRegistry } from "../nodes";
 
@@ -55,6 +56,7 @@ const workflowSchema = z
           .strict(),
       )
       .default([]),
+    state: workflowStateSchema.optional(),
     metadata: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();

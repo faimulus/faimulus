@@ -23,6 +23,7 @@ import {
   WorkflowToolset,
   buildResult,
   callContextTool,
+  completeNodeOutput,
   failureEnvelope,
   failureEnvelopeFromError,
   invokeWorkflow,
@@ -31,6 +32,7 @@ import {
   validateJsonSchema,
 } from "./run-workflow";
 import { requiresRoutedTraversal } from "./execution-mode";
+import { initializeWorkflowState } from "./state";
 
 /**
  * Consumes a suspended continuation and supplies its interaction response.
@@ -61,6 +63,7 @@ export async function resumeWorkflow(
       `Workflow checkpoint '${continuationId}' was not found or was already consumed`,
     );
   const { workflow, context, nodeId } = checkpoint;
+  initializeWorkflowState(workflow, context, checkpoint.state);
   const parents = checkpoint.parents ?? [];
   const registry = options.nodeRegistry ?? createBuiltInNodeRegistry();
   const models = options.modelCatalog ?? new AiModelCatalog();
@@ -200,7 +203,6 @@ export async function resumeWorkflow(
       );
     }
   }
-  const envelope: NodeExecutionEnvelope = { status: "success", output };
   // Preserve the literal interaction response for auditing, even when the node output
   // is replaced by the result of an approved tool call.
   for (const question of checkpoint.request.questions)
@@ -209,6 +211,27 @@ export async function resumeWorkflow(
         ? response[question.id]
         : response,
     );
+  const envelope = completeNodeOutput(
+    context,
+    workflow.nodes.find((node) => node.id === nodeId)!,
+    { status: "success", output },
+  );
+  if (envelope.status !== "success") {
+    await nestedOptions.onNodeEnd?.(nodeId, envelope);
+    return unwindWorkflowResult(
+      buildResult(
+        envelope.status,
+        nodeId,
+        envelope,
+        { [nodeId]: envelope },
+        Date.now(),
+        [],
+        context,
+      ),
+      parents,
+      nestedOptions,
+    );
+  }
   context.nodes[nodeId] = { output };
   context.history.push({ sequence: context.history.length, nodeId, envelope });
   await nestedOptions.onNodeEnd?.(nodeId, envelope);
@@ -340,16 +363,33 @@ async function unwindWorkflowResult(
         continue;
       }
     }
-    const envelope: Extract<NodeExecutionEnvelope, { status: "success" }> = {
-      status: "success",
-      output,
-      metadata: {
-        durationMs: result.metadata.durationMs,
-        creditsUsed: result.metadata.creditsUsed,
-        workflow: frame.workflowName,
-        finalNodeId: result.finalNodeId,
+    initializeWorkflowState(frame.workflow, frame.context, frame.state);
+    const envelope = completeNodeOutput(
+      frame.context,
+      frame.workflow.nodes.find((node) => node.id === frame.nodeId)!,
+      {
+        status: "success",
+        output,
+        metadata: {
+          durationMs: result.metadata.durationMs,
+          creditsUsed: result.metadata.creditsUsed,
+          workflow: frame.workflowName,
+          finalNodeId: result.finalNodeId,
+        },
       },
-    };
+    );
+    if (envelope.status !== "success") {
+      result = buildResult(
+        envelope.status,
+        frame.nodeId,
+        envelope,
+        { [frame.nodeId]: envelope },
+        Date.now(),
+        [],
+        frame.context,
+      );
+      continue;
+    }
     frame.context.nodes[frame.nodeId] = {
       output,
       metadata: envelope.metadata,

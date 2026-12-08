@@ -6,6 +6,7 @@ import type {
 import type { NodeRegistry } from "../nodes/registry";
 import { createBuiltInNodeRegistry } from "../nodes";
 import { FaimulusError } from "../errors";
+import { validateWorkflowState } from "./state";
 
 function definitionFor(registry: NodeRegistry, type: string) {
   return registry.values().find((definition) => definition.type === type);
@@ -201,6 +202,7 @@ export function validateWorkflow(
   }
 
   const reachable = collectReachable(workflow);
+  validateWorkflowState(workflow, reachable, issues, warnings);
   for (const node of workflow.nodes) {
     if (!reachable.has(node.id)) {
       warnings.push({
@@ -211,5 +213,6 @@ export function validateWorkflow(
     }
   }
 
+  if (issues.length > 0) throw new WorkflowValidationError(issues);
   return warnings;
 }
