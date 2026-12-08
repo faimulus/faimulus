@@ -481,6 +481,7 @@ export async function createFaimulusApplication(
       workflows: () => discoveredWorkflows,
       asyncRuns,
       runStore: runs,
+      channelStore: channels,
     });
     channelRuntime = new ChannelRuntime(
       channelDrivers,

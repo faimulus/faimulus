@@ -6,17 +6,18 @@ import {
   toPublicRun,
   launchAuthorization,
   type AsyncRunService,
+  type AuthorizationStore,
   type DiscoveredWorkflow,
   type InteractionRequestSettings,
+  type LocalFaimulusClient,
   workflowReferenceKey,
 } from "@faimulus/core";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type {
   ChannelDriverDefinition,
   ChannelInteractionRequest,
   ChannelOutboundRequest,
   ChannelRunCompletion,
-  ChannelWorkflowDescriptor,
   JsonObject,
   JsonValue,
 } from "@faimulus/driver-sdk";
@@ -42,6 +43,15 @@ interface InstanceBody {
 interface UpdateBody {
   enabled: boolean;
   config: JsonObject;
+}
+
+interface PermissionProfileParams {
+  id: string;
+  workflowId: string;
+}
+
+interface PermissionProfileBody {
+  permissionIds: string[];
 }
 
 const jsonObjectSchema = {
@@ -226,7 +236,8 @@ export function registerChannelHostRoutes(
     runtime: ChannelRuntime;
     channelId: string;
     secret: string;
-    workflows: () => Promise<readonly ChannelWorkflowDescriptor[]>;
+    client: LocalFaimulusClient;
+    authorizationStore: AuthorizationStore;
   },
 ): void {
   app.get("/api/channels/host/drivers", async () =>
@@ -273,7 +284,59 @@ export function registerChannelHostRoutes(
         request.body.input,
       )) ?? null,
   );
-  app.get("/api/channels/host/workflows", async () => options.workflows());
+  app.get("/api/channels/host/workflows", async () =>
+    options.client.workflows(),
+  );
+  const profilePath =
+    "/api/channels/host/instances/:id/workflows/:workflowId/permission-profile";
+  const requireApiKey = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ) => {
+    const bearer = request.headers.authorization;
+    if (
+      !bearer?.startsWith("Bearer ") ||
+      !options.authorizationStore.authenticateApiKey(bearer.slice(7))
+    )
+      return reply
+        .status(401)
+        .send(errorBody("API_KEY_REQUIRED", "A valid API key is required."));
+  };
+  app.get<{ Params: PermissionProfileParams }>(
+    profilePath,
+    { onRequest: requireApiKey },
+    async ({ params: { id, workflowId } }) => ({
+      permissionIds: options.client.permissionProfile(id, workflowId) ?? null,
+    }),
+  );
+  app.put<{ Params: PermissionProfileParams; Body: PermissionProfileBody }>(
+    profilePath,
+    {
+      onRequest: requireApiKey,
+      schema: {
+        body: {
+          type: "object",
+          additionalProperties: false,
+          required: ["permissionIds"],
+          properties: {
+            permissionIds: { type: "array", items: { type: "string" } },
+          },
+        },
+      },
+    },
+    async ({ params: { id, workflowId }, body: { permissionIds } }) => {
+      options.client.setPermissionProfile(id, workflowId, permissionIds);
+      return { permissionIds };
+    },
+  );
+  app.delete<{ Params: PermissionProfileParams }>(
+    profilePath,
+    { onRequest: requireApiKey },
+    async ({ params: { id, workflowId } }, reply) => {
+      options.client.deletePermissionProfile(id, workflowId);
+      return reply.status(204).send();
+    },
+  );
   app.post<{ Params: { id: string }; Body: ChannelOutboundRequest }>(
     "/api/channels/host/instances/:id/messages",
     { schema: { body: outboundSchema } },

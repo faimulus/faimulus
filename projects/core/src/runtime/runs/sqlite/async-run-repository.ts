@@ -91,10 +91,8 @@ export class SqliteAsyncRunRepository {
         values.sessionId ?? null,
       );
     if (!inserted.changes && values.sourceKey) {
-      const existing = this.db
-        .prepare("SELECT * FROM async_runs WHERE source_key = ?")
-        .get(values.sourceKey) as unknown as RunRow | undefined;
-      if (existing) return this.fromRow(existing);
+      const existing = await this.findBySourceKey(values.sourceKey);
+      if (existing) return existing;
     }
     await this.eventRepository.append(id, "run.queued", {
       status: "queued",
@@ -111,6 +109,15 @@ export class SqliteAsyncRunRepository {
     const row = this.db
       .prepare("SELECT * FROM async_runs WHERE id = ?")
       .get(id) as unknown as RunRow | undefined;
+    return row && this.fromRow(row);
+  }
+
+  async findBySourceKey(
+    sourceKey: string,
+  ): Promise<AsyncRunRecord | undefined> {
+    const row = this.db
+      .prepare("SELECT * FROM async_runs WHERE source_key = ?")
+      .get(sourceKey) as unknown as RunRow | undefined;
     return row && this.fromRow(row);
   }
 

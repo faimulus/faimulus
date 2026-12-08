@@ -1,4 +1,5 @@
 import type { LaunchAuthorization } from "../../permissions/contracts";
+import { resolveRunPermissions } from "../../permissions/run-permissions";
 import type { DiscoveredWorkflow } from "../../workflow/manifest";
 import type { InteractionRequestSettings } from "../../workflow/contracts";
 import { FaimulusError, normalizeError } from "../../errors";
@@ -11,6 +12,7 @@ import type { WorkflowExecutionService } from "./service";
 
 export interface WorkflowExecuteOptions {
   authorization?: LaunchAuthorization;
+  permissionIds?: readonly string[];
   sessionId?: string;
   logger?: RuntimeLogger;
 }
@@ -20,6 +22,7 @@ export interface WorkflowEnqueueOptions {
   callbackUrl?: string;
   debug?: boolean;
   authorization?: LaunchAuthorization;
+  permissionIds?: readonly string[];
   sessionId?: string;
   interactionRequest: InteractionRequestSettings;
   scheduleId?: string;
@@ -69,6 +72,10 @@ export class WorkflowLaunchService {
     options: WorkflowExecuteOptions = {},
   ) {
     const workflow = this.get(workflowId);
+    const permissions = resolveRunPermissions(
+      workflow.manifest.permissions?.tools ?? [],
+      options.permissionIds,
+    );
     const log = options.logger ?? this.logger;
     logWorkflowStart(log, workflow.flowPath, workflow.workflow);
     try {
@@ -76,7 +83,7 @@ export class WorkflowLaunchService {
         workflow.workflow,
         input,
         log,
-        workflow.manifest.permissions?.tools ?? [],
+        permissions,
         options.authorization,
         false,
         undefined,
@@ -113,18 +120,25 @@ export class WorkflowLaunchService {
       requestId: options.requestId,
       authorization: options.authorization,
       sessionId: options.sessionId,
-      permissions: workflow.manifest.permissions?.tools ?? [],
+      permissions: resolveRunPermissions(
+        workflow.manifest.permissions?.tools ?? [],
+        options.permissionIds,
+      ),
       interactionRequest: DEFAULT_INTERACTION_REQUEST_SETTINGS,
     });
   }
 
   enqueue(workflowId: string, input: unknown, options: WorkflowEnqueueOptions) {
     const workflow = this.get(workflowId);
+    const { permissionIds, ...runOptions } = options;
     return this.asyncRuns.enqueue({
       workflowReference: workflowReferenceKey(workflow),
       input,
-      ...options,
-      permissions: workflow.manifest.permissions?.tools ?? [],
+      ...runOptions,
+      permissions: resolveRunPermissions(
+        workflow.manifest.permissions?.tools ?? [],
+        permissionIds,
+      ),
     });
   }
 }

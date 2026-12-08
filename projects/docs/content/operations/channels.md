@@ -8,6 +8,18 @@ Generate and retain a base64-encoded 32-byte `CHANNEL_SECRET_KEY` for encrypted 
 
 The generic channel-host API lists driver schemas, creates, updates, and deletes instances, enables or disables them, reports status, and executes driver-defined actions such as WhatsApp pairing. Updating an instance stops and recreates its runtime.
 
+### Select tools for a locally hosted channel
+
+Use an application API key as a Bearer token on `/api/channels/host/instances/:id/workflows/:workflowId/permission-profile`.
+
+- `GET` returns the saved `permissionIds`, or `null` when no profile is configured.
+- `PUT` replaces the selection with a body such as `{"permissionIds":["calendar-read"]}`. IDs come from the workflow manifest. Use `{"permissionIds":[]}` to disable all permissions explicitly marked `required: false`.
+- `DELETE` removes the profile and restores the full manifest selection for future runs.
+
+Saving a profile does not restart the driver. It does not grant consent or override argument restrictions or host policy. Each run keeps its original selection, including when a message is redelivered. If a saved ID is removed from a republished manifest, new submissions fail until the selection is corrected or removed. External channel integrations do not use these profiles.
+
+The profile selects entire manifest permissions. To select individual read actions, declare them separately rather than using a wildcard such as `google_calendar/*`.
+
 ## Message flow
 
 1. A driver normalizes a provider event and assigns a stable message ID.

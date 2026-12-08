@@ -56,6 +56,10 @@ export class SqliteRunStore implements RunStore, WorkflowCheckpointStore {
     return this.runs.find(id);
   }
 
+  findBySourceKey(sourceKey: string): Promise<AsyncRunRecord | undefined> {
+    return this.runs.findBySourceKey(sourceKey);
+  }
+
   /** Finds active runs for a durable workflow reference. */
   findActiveByWorkflowReference(
     workflowReference: string,

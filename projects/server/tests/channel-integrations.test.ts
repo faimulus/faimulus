@@ -131,6 +131,44 @@ describe("channel integration API", () => {
       payload: {},
     });
     expect(action.json()).toEqual({ action: "ping", instanceId: "support" });
+
+    const url =
+      "/api/channels/host/instances/support/workflows/echo/permission-profile";
+    const headers = { authorization: "Bearer application-test-key" };
+    expect((await app.inject({ method: "DELETE", url })).statusCode).toBe(401);
+    expect((await app.inject({ url, headers })).json()).toEqual({
+      permissionIds: null,
+    });
+    const saved = await app.inject({
+      method: "PUT",
+      url,
+      headers,
+      payload: { permissionIds: [] },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect((await app.inject({ url, headers })).json()).toEqual({
+      permissionIds: [],
+    });
+    const invalid = await app.inject({
+      method: "PUT",
+      url,
+      headers,
+      payload: { permissionIds: ["not-declared"] },
+    });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json()).toMatchObject({
+      error: { code: "INVALID_PERMISSION_SELECTION" },
+    });
+    expect((await app.inject({ url, headers })).json()).toEqual({
+      permissionIds: [],
+    });
+    expect(
+      (await app.inject({ method: "DELETE", url, headers })).statusCode,
+    ).toBe(204);
+    expect((await app.inject({ url, headers })).json()).toEqual({
+      permissionIds: null,
+    });
+    expect(starts).toEqual(["support"]);
     await app.close();
     expect(stops).toEqual(["support"]);
   });

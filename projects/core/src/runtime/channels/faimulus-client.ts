@@ -20,6 +20,9 @@ import type {
 } from "@faimulus/driver-sdk";
 import { launchAuthorization } from "../authorization/launch";
 import { workflowReferenceKey } from "../../workflow/path";
+import { resolveRunPermissions } from "../../permissions/run-permissions";
+import { FaimulusError } from "../../errors";
+import type { ChannelStore } from "./store";
 
 /** Data contract describing Faimulus client. */
 export interface FaimulusClient {
@@ -43,6 +46,7 @@ export class LocalFaimulusClient implements FaimulusClient {
       workflows: () => readonly DiscoveredWorkflow[];
       asyncRuns: AsyncRunService;
       runStore: RunStore;
+      channelStore: ChannelStore;
     },
   ) {}
 
@@ -56,20 +60,86 @@ export class LocalFaimulusClient implements FaimulusClient {
     }));
   }
 
+  /** Returns the host's selection, or undefined when the manifest applies as-is. */
+  permissionProfile(channelInstanceId: string, workflowId: string) {
+    this.requireInstance(channelInstanceId);
+    return this.options.channelStore.permissionProfile(
+      channelInstanceId,
+      workflowId,
+    );
+  }
+
+  setPermissionProfile(
+    channelInstanceId: string,
+    workflowId: string,
+    permissionIds: readonly string[],
+  ): void {
+    this.requireInstance(channelInstanceId);
+    const workflow = this.workflow(workflowId);
+    resolveRunPermissions(
+      workflow.manifest.permissions?.tools ?? [],
+      permissionIds,
+    );
+    this.options.channelStore.setPermissionProfile(
+      channelInstanceId,
+      workflowId,
+      permissionIds,
+    );
+  }
+
+  deletePermissionProfile(channelInstanceId: string, workflowId: string): void {
+    this.requireInstance(channelInstanceId);
+    this.options.channelStore.deletePermissionProfile(
+      channelInstanceId,
+      workflowId,
+    );
+  }
+
+  private requireInstance(channelInstanceId: string): void {
+    if (!this.options.channelStore.instance(channelInstanceId))
+      throw new FaimulusError(
+        "CHANNEL_NOT_FOUND",
+        "Channel instance was not found.",
+        "not-found",
+      );
+  }
+
+  private workflow(workflowId: string): DiscoveredWorkflow {
+    const workflow = this.options
+      .workflows()
+      .find(({ manifest }) => manifest.id === workflowId);
+    if (!workflow)
+      throw new FaimulusError(
+        "WORKFLOW_NOT_FOUND",
+        "Workflow was not found.",
+        "not-found",
+      );
+    return workflow;
+  }
+
   /** Submits the request for processing. */
   async submit(
     channelInstanceId: string,
     request: ChannelMessageSubmission,
   ): Promise<ChannelSubmittedRun> {
-    const workflow = this.options
-      .workflows()
-      .find(({ manifest }) => manifest.id === request.workflowId);
-    if (!workflow) throw new Error("Workflow was not found.");
+    const sourceKey = `channel:${channelInstanceId}:${request.messageId}`;
+    // Redelivery belongs to the original run even when the selection is now stale.
+    const existing = await this.options.runStore.findBySourceKey(sourceKey);
+    if (existing) return { runId: existing.id, status: existing.status };
+
+    const workflow = this.workflow(request.workflowId);
+    const permissions = resolveRunPermissions(
+      workflow.manifest.permissions?.tools ?? [],
+      this.options.channelStore.permissionProfile(
+        channelInstanceId,
+        request.workflowId,
+      ),
+    );
     const run = await this.options.asyncRuns.enqueueValidated({
       workflowReference: workflowReferenceKey(workflow),
       input: request.input,
-      requestId: `channel:${channelInstanceId}:${request.messageId}`,
-      sourceKey: `channel:${channelInstanceId}:${request.messageId}`,
+      requestId: sourceKey,
+      sourceKey,
       integrationId: this.options.channelId,
       channelInstanceId,
       sessionId: channelInstanceId,
@@ -77,11 +147,11 @@ export class LocalFaimulusClient implements FaimulusClient {
       interactionRequest:
         request.interactionRequest ??
         DEFAULT_CHANNEL_INTERACTION_REQUEST_SETTINGS,
-      permissions: workflow.manifest.permissions?.tools ?? [],
+      permissions,
       authorization: launchAuthorization({
         trigger: "channel",
         principal: { id: channelInstanceId, type: "channel" },
-        capabilities: workflow.manifest.permissions?.tools ?? [],
+        capabilities: permissions,
       }),
     });
     return { runId: run.id, status: run.status };

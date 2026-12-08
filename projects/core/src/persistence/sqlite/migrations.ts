@@ -109,6 +109,12 @@ export function migrateChannelDatabase(database: DatabaseSync): void {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS channel_permission_profiles (
+      instance_id TEXT NOT NULL REFERENCES channel_instances(id) ON DELETE CASCADE,
+      workflow_id TEXT NOT NULL,
+      permission_ids_json TEXT NOT NULL,
+      PRIMARY KEY (instance_id, workflow_id)
+    );
     CREATE TABLE IF NOT EXISTS channel_values (
       instance_id TEXT NOT NULL REFERENCES channel_instances(id) ON DELETE CASCADE,
       key TEXT NOT NULL,

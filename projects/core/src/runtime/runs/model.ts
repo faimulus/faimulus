@@ -155,6 +155,7 @@ export interface RunStore {
   enqueue(run: CreateAsyncRun): Promise<AsyncRunRecord>;
   list(limit?: number): Promise<AsyncRunRecord[]>;
   find(id: string): Promise<AsyncRunRecord | undefined>;
+  findBySourceKey(sourceKey: string): Promise<AsyncRunRecord | undefined>;
   findActiveByWorkflowReference(
     workflowReference: string,
   ): Promise<AsyncRunRecord[]>;

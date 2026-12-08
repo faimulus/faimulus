@@ -5,6 +5,7 @@ import {
 } from "../src/permissions/evaluator";
 import {
   FaimulusError,
+  resolveRunPermissions,
   type LaunchAuthorization,
   type WorkflowCapability,
 } from "../src";
@@ -34,6 +35,63 @@ function authorization(argumentsSchema?: unknown): LaunchAuthorization {
     ],
   };
 }
+
+describe("run permission selection", () => {
+  const required = { id: "required", tool: "test/required", required: true };
+  const optional = {
+    ...capability,
+    required: false,
+    consent: "always-ask" as const,
+  };
+  const other = { id: "other", tool: "test/other", required: false };
+  const legacy = { id: "legacy", tool: "test/legacy" };
+  const manifest = [optional, other, legacy, required];
+
+  it("keeps legacy defaults and selects only explicitly optional capabilities by ID", () => {
+    expect(resolveRunPermissions(manifest)).toEqual(manifest);
+    expect(resolveRunPermissions(manifest, [])).toEqual([legacy, required]);
+    expect(resolveRunPermissions(manifest, ["required", optional.id])).toEqual([
+      optional,
+      legacy,
+      required,
+    ]);
+    expect(() => resolveRunPermissions(manifest, [optional.tool])).toThrowError(
+      expect.objectContaining({ code: "INVALID_PERMISSION_SELECTION" }),
+    );
+  });
+
+  it("does not broaden scopes, bypass consent, or let an old grant restore an omitted permission", () => {
+    const capabilities = resolveRunPermissions([optional], [optional.id]);
+    const call = {
+      tool: optional.tool,
+      arguments: { account: "sales" },
+      capabilities,
+    };
+    expect(
+      evaluateToolPermission({
+        ...call,
+        hostPolicy: { tool: optional.tool, action: "allow" },
+      }),
+    ).toMatchObject({ action: "ask", reason: "WORKFLOW_REQUIRES_CONSENT" });
+    expect(
+      evaluateToolPermission({ ...call, arguments: { account: "payroll" } }),
+    ).toMatchObject({ reason: "TOOL_NOT_DECLARED" });
+    expect(
+      evaluateToolPermission({
+        ...call,
+        hostPolicy: { tool: optional.tool, action: "deny" },
+        authorization: authorization(),
+      }),
+    ).toMatchObject({ reason: "TOOL_DENIED" });
+    expect(
+      evaluateToolPermission({
+        ...call,
+        capabilities: resolveRunPermissions([optional], []),
+        authorization: authorization(),
+      }),
+    ).toMatchObject({ reason: "TOOL_NOT_DECLARED" });
+  });
+});
 
 describe("tool permission evaluation", () => {
   it("denies undeclared tools and host-denied tools", () => {

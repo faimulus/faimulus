@@ -236,12 +236,12 @@ export async function buildApp(
     asyncRuns,
   });
   if (channelRuntime) {
-    const channelClient = sharedApplication.channelClient!;
     registerChannelHostRoutes(app, {
       runtime: channelRuntime,
       channelId: sharedApplication.channelId,
       secret: config.channelSecret,
-      workflows: () => channelClient.workflows(),
+      client: sharedApplication.channelClient!,
+      authorizationStore,
     });
   }
   registerToolsetRoutes(app, toolsetRegistryStore, {

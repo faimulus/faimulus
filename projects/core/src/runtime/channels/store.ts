@@ -37,6 +37,16 @@ export interface ChannelStore {
     values: { enabled: boolean; config: JsonObject },
   ): ChannelInstanceRecord | undefined;
   deleteInstance(id: string): boolean;
+  permissionProfile(
+    instanceId: string,
+    workflowId: string,
+  ): string[] | undefined;
+  setPermissionProfile(
+    instanceId: string,
+    workflowId: string,
+    permissionIds: readonly string[],
+  ): void;
+  deletePermissionProfile(instanceId: string, workflowId: string): void;
   scopedStore(instanceId: string): ScopedChannelStore;
   scopedSecrets(instanceId: string): ScopedChannelSecretStore;
   hasCompletion(instanceId: string, runId: string): boolean;
@@ -139,6 +149,44 @@ export class SqliteChannelStore implements ChannelStore {
     return !!this.db
       .prepare("DELETE FROM channel_instances WHERE id = ?")
       .run(id).changes;
+  }
+
+  permissionProfile(
+    instanceId: string,
+    workflowId: string,
+  ): string[] | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT permission_ids_json FROM channel_permission_profiles
+         WHERE instance_id = ? AND workflow_id = ?`,
+      )
+      .get(instanceId, workflowId) as
+      { permission_ids_json: string } | undefined;
+    return row ? (JSON.parse(row.permission_ids_json) as string[]) : undefined;
+  }
+
+  setPermissionProfile(
+    instanceId: string,
+    workflowId: string,
+    permissionIds: readonly string[],
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO channel_permission_profiles (instance_id, workflow_id, permission_ids_json)
+         VALUES (?, ?, ?)
+         ON CONFLICT(instance_id, workflow_id) DO UPDATE SET
+           permission_ids_json = excluded.permission_ids_json`,
+      )
+      .run(instanceId, workflowId, JSON.stringify(permissionIds));
+  }
+
+  deletePermissionProfile(instanceId: string, workflowId: string): void {
+    this.db
+      .prepare(
+        `DELETE FROM channel_permission_profiles
+         WHERE instance_id = ? AND workflow_id = ?`,
+      )
+      .run(instanceId, workflowId);
   }
 
   /** Performs the scoped store operation for the SQLite channel store. */

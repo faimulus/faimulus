@@ -63,6 +63,7 @@ export type {
   WorkflowCapability,
   WorkflowTrigger,
 } from "./permissions/contracts";
+export { resolveRunPermissions } from "./permissions/run-permissions";
 export type {
   NodeExecutionEnvelope,
   WorkflowDocument,
