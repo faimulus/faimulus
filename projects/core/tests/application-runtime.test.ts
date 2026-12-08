@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import type {
   ChannelDriverContext,
   ChannelDriverDefinition,
@@ -212,6 +213,312 @@ describe("complete core application runtime", () => {
       expect(reopened.permissionProfile("sales", "echo")).toBeUndefined();
     } finally {
       reopened.close();
+    }
+  });
+
+  it("migrates existing channel profiles without creating shared selections", async () => {
+    const root = await workspace();
+    const filename = path.join(root, "legacy-channels.sqlite");
+    const key = randomBytes(32).toString("base64");
+    const legacy = new DatabaseSync(filename);
+    legacy.exec(`
+      CREATE TABLE channel_instances (
+        id TEXT PRIMARY KEY, driver_type TEXT NOT NULL, enabled INTEGER NOT NULL,
+        config_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE channel_permission_profiles (
+        instance_id TEXT NOT NULL REFERENCES channel_instances(id) ON DELETE CASCADE,
+        workflow_id TEXT NOT NULL, permission_ids_json TEXT NOT NULL,
+        PRIMARY KEY (instance_id, workflow_id)
+      );
+      INSERT INTO channel_instances VALUES ('support', 'test', 1, '{}', 'old', 'old');
+      INSERT INTO channel_permission_profiles VALUES ('support', 'echo', '["read"]');
+      INSERT INTO channel_permission_profiles VALUES ('support', 'other', '[]');
+    `);
+    legacy.close();
+
+    const migrated = new SqliteChannelStore(filename, key);
+    try {
+      expect(migrated.permissionSelections("support", "echo")).toEqual({
+        permissionIds: ["read"],
+        sharedPermissionIds: [],
+        sharedPermissions: [],
+      });
+      expect(
+        migrated.permissionSelections("support", "other").permissionIds,
+      ).toEqual([]);
+      expect(
+        migrated.permissionSelections("support", "missing").permissionIds,
+      ).toBeNull();
+
+      const set = migrated.sharedPermissions.create("Calendar");
+      migrated.sharedPermissions.attach(set.id, "echo");
+      migrated.sharedPermissions.addItem(set.id, "calendar/read");
+      const {
+        sharedPermissions: [item],
+      } = migrated.permissionSelections("support", "echo");
+      migrated.setPermissionProfile("support", "echo", null, [item.id]);
+      migrated.close();
+
+      const reopened = new SqliteChannelStore(filename, key);
+      try {
+        expect(reopened.permissionSelections("support", "echo")).toEqual({
+          permissionIds: null,
+          sharedPermissionIds: [item.id],
+          sharedPermissions: [item],
+        });
+        reopened.deleteInstance("support");
+        reopened.createInstance({
+          id: "support",
+          type: "test",
+          enabled: true,
+          config: {},
+        });
+        expect(
+          reopened.permissionSelections("support", "echo").sharedPermissionIds,
+        ).toEqual([]);
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      migrated.close();
+    }
+  });
+
+  it("enforces shared selections in discovery and direct calls without changing suspended runs or host policy", async () => {
+    const root = await workspace();
+    const manifestPath = path.join(root, "workflows", "echo", "manifest.yaml");
+    await fs.appendFile(
+      manifestPath,
+      `permissions:
+  tools:
+    - id: scoped
+      tool: test/scoped
+      required: false
+      consent: always-ask
+      arguments: { type: object, required: [value], properties: { value: { const: safe } } }
+    - id: wildcard
+      tool: wild/*
+      required: false
+`,
+    );
+    await fs.writeFile(
+      path.join(root, "workflows", "echo", "flow.yaml"),
+      `start: inspect
+nodes:
+  - id: inspect
+    type: llm-prompt
+    model: { role: test_model }
+    toolsetNames: [test, wild]
+  - id: invoke
+    type: tool-call
+    input:
+      tool: { expr: flow.input.tool }
+      arguments: { expr: flow.input.arguments }
+connections:
+  - from: inspect
+    to: invoke
+`,
+    );
+    await fs.writeFile(
+      path.join(root, "config", "toolsets.yaml"),
+      `version: 1
+toolsets:
+  test:
+    label: Test
+    enabled: false
+    provider: { type: mcp-streamable-http, endpointUrl: "https://example.invalid/mcp" }
+    policies: { read: ask, denied: deny, scoped: allow }
+  calendar:
+    label: Calendar
+    enabled: true
+    provider:
+      type: mcp-streamable-http
+      endpointUrl: "https://example.invalid/mcp"
+      auth: { type: oauth2, dynamicClientRegistration: true }
+      allowedTools: [list_events]
+    policies: {}
+`,
+    );
+    let driverContext!: ChannelDriverContext;
+    const requests: ChannelInteractionRequest[] = [];
+    const callTool = vi.fn(async () => "read result");
+    const app = await createFaimulusApplication({
+      workspaceSources: [source(root)],
+      runDataDir: path.join(root, "data"),
+      runDatabaseFile: ":memory:",
+      configDatabaseFile: ":memory:",
+      channelDataFile: ":memory:",
+      channelSecretKey: randomBytes(32).toString("base64"),
+      mcpOAuthDatabaseFile: ":memory:",
+      mcpOAuthEncryptionKey: randomBytes(32).toString("base64"),
+      mcpOAuthRedirectUri: "https://example.invalid/api/oauth/callback",
+      channelDrivers: [
+        {
+          type: "test",
+          displayName: "Test",
+          configSchema: { type: "object" },
+          createChannel(context) {
+            driverContext = context;
+            return {
+              async start() {},
+              async stop() {},
+              async status() {
+                return { state: "ready", updatedAt: new Date().toISOString() };
+              },
+              async handleInteractionRequest(request) {
+                requests.push(request);
+              },
+              async handleCompletion() {},
+            };
+          },
+        },
+      ],
+      modelCatalog: new AiModelCatalog([
+        [
+          "test_model",
+          {
+            execute: async ({ toolsets }) =>
+              (
+                await Promise.all(
+                  toolsets.map(async ({ name, toolset }) =>
+                    (await toolset.listTools()).map(
+                      (tool) => `${name}/${tool.name}`,
+                    ),
+                  ),
+                )
+              ).flat(),
+          },
+        ],
+      ]),
+      toolsetCatalog: new ToolsetCatalog([
+        [
+          "test",
+          {
+            listTools: async () =>
+              ["read", "denied", "scoped"].map((name) => ({ name })),
+            callTool,
+          },
+        ],
+        ["wild", { listTools: async () => [{ name: "read" }], callTool }],
+      ]),
+    });
+    try {
+      await app.start();
+      await app.channelRuntime!.create({
+        id: "support",
+        type: "test",
+        enabled: true,
+        config: {},
+      });
+      const client = app.channelClient!;
+      const set = client.sharedPermissionSets.create("Read tools");
+      for (const tool of [
+        "test/read",
+        "test/denied",
+        "test/scoped",
+        "wild/read",
+        "calendar/list_events",
+      ])
+        await client.addSharedPermissionItem(set.id, tool);
+      await expect(
+        client.addSharedPermissionItem(set.id, "calendar/not_registered"),
+      ).rejects.toMatchObject({
+        code: "INVALID_SHARED_PERMISSION_TOOL",
+      });
+      client.attachSharedPermissionSet(set.id, "echo");
+      const profile = () => client.permissionSelections("support", "echo");
+      const ids = profile()
+        .sharedPermissions.filter(({ tool }) => tool !== "calendar/list_events")
+        .map(({ id }) => id);
+      const submit = (messageId: string, tool = "test/read", args = {}) =>
+        driverContext.submitMessage({
+          messageId,
+          workflowId: "echo",
+          input: { tool, arguments: args },
+        });
+      const failed = async (runId: string, code: string, offered: string[]) =>
+        expect
+          .poll(() => app.stores.runs.find(runId))
+          .toMatchObject({
+            status: "failure",
+            result: {
+              nodes: { inspect: { status: "success", output: offered } },
+              finalEnvelope: { status: "failure", error: { code } },
+            },
+          });
+      const approvalFor = async (runId: string) => {
+        const find = () => requests.find((request) => request.runId === runId);
+        await expect.poll(find).toBeDefined();
+        return find()!;
+      };
+
+      const unselected = await submit("unselected");
+      await failed(unselected.runId, "TOOL_NOT_DECLARED", [
+        "test/scoped",
+        "wild/read",
+      ]);
+      client.setPermissionProfile("support", "echo", [], ids);
+      const allowed = await submit("selected");
+      const approval = await approvalFor(allowed.runId);
+      expect(approval.questions).toMatchObject([
+        { kind: "approval", toolCall: { tool: "test/read" } },
+      ]);
+      expect(await app.stores.runs.find(allowed.runId)).toMatchObject({
+        authorization: {
+          trigger: "channel",
+          principal: { id: "support", type: "channel" },
+          grants: [],
+        },
+        result: { nodes: { inspect: { output: ["test/read"] } } },
+      });
+      await failed(
+        (await submit("denied", "test/denied")).runId,
+        "TOOL_DENIED",
+        ["test/read"],
+      );
+      await failed(
+        (await submit("exact-disabled", "test/scoped")).runId,
+        "TOOL_NOT_DECLARED",
+        ["test/read"],
+      );
+      await failed(
+        (await submit("wildcard-disabled", "wild/read")).runId,
+        "TOOL_NOT_DECLARED",
+        ["test/read"],
+      );
+
+      client.setPermissionProfile("support", "echo", ["scoped"], ids);
+      await failed(
+        (await submit("out-of-scope", "test/scoped", { value: "unsafe" }))
+          .runId,
+        "TOOL_NOT_DECLARED",
+        ["test/read", "test/scoped"],
+      );
+      const scoped = await submit("manifest-consent", "test/scoped", {
+        value: "safe",
+      });
+      expect((await approvalFor(scoped.runId)).questions).toMatchObject([
+        { kind: "approval", toolCall: { capabilityId: "scoped" } },
+      ]);
+
+      client.setPermissionProfile("support", "echo", [], []);
+      await failed((await submit("disabled")).runId, "TOOL_NOT_DECLARED", []);
+      expect(callTool).not.toHaveBeenCalled();
+      await expect(submit("selected")).resolves.toEqual({
+        runId: allowed.runId,
+        status: "suspended",
+      });
+      await expect(
+        driverContext.resolveInteractionRequest(approval.requestId, true),
+      ).resolves.toMatchObject({ status: "success" });
+      expect(callTool).toHaveBeenCalledTimes(1);
+
+      client.setPermissionProfile("support", "echo", [], ids);
+      client.sharedPermissionSets.detach(set.id, "echo");
+      await failed((await submit("detached")).runId, "TOOL_NOT_DECLARED", []);
+    } finally {
+      await app.close();
     }
   });
 

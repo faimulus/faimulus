@@ -4,6 +4,7 @@ import type { CreateFaimulusApplicationOptions } from "@faimulus/core/applicatio
 /** Fastify- and HTTP-specific server options. */
 export interface ServerHttpOptions {
   applicationApiKey?: string;
+  channelPermissionAdminKey?: string;
   logLevel?: string;
   logStream?: NodeJS.WritableStream;
   channelSecret?: string;
@@ -22,6 +23,7 @@ type FastifyOptions = NonNullable<Parameters<typeof Fastify>[0]>;
 export interface ResolvedAppConfig {
   logger: FastifyOptions["logger"];
   channelSecret: string;
+  channelPermissionAdminKey?: string;
   trustedIdentityHeader?: string;
 }
 
@@ -71,6 +73,9 @@ export function resolveAppConfig(input: BuildAppOptions): ResolvedAppConfig {
     trustedIdentityHeader:
       options.trustedIdentityHeader ?? process.env.TRUSTED_IDENTITY_HEADER,
     channelSecret,
+    channelPermissionAdminKey:
+      options.channelPermissionAdminKey ??
+      process.env.CHANNEL_PERMISSION_ADMIN_KEY,
   };
 }
 

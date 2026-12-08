@@ -53,6 +53,15 @@ export async function buildApp(
   };
   const config = resolveAppConfig(buildOptions);
   const configuredApiKeys = resolveConfiguredApiKeys(options);
+  if (
+    config.channelPermissionAdminKey &&
+    configuredApiKeys.some(
+      ({ token }) => token === config.channelPermissionAdminKey,
+    )
+  )
+    throw new Error(
+      "CHANNEL_PERMISSION_ADMIN_KEY must differ from APPLICATION_API_KEY",
+    );
   const startupLogs: Array<{
     level: "debug" | "info" | "warn" | "error";
     message: string;
@@ -242,6 +251,7 @@ export async function buildApp(
       secret: config.channelSecret,
       client: sharedApplication.channelClient!,
       authorizationStore,
+      permissionAdminKey: config.channelPermissionAdminKey,
     });
   }
   registerToolsetRoutes(app, toolsetRegistryStore, {

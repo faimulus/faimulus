@@ -73,6 +73,7 @@ export async function buildApp(options: TestBuildAppOptions = {}) {
 function splitOptions(options: TestBuildAppOptions) {
   const {
     applicationApiKey,
+    channelPermissionAdminKey,
     logLevel,
     logStream,
     channelSecret,
@@ -88,6 +89,7 @@ function splitOptions(options: TestBuildAppOptions) {
     },
     http: {
       applicationApiKey,
+      channelPermissionAdminKey,
       logLevel,
       logStream,
       channelSecret,

@@ -115,6 +115,34 @@ export function migrateChannelDatabase(database: DatabaseSync): void {
       permission_ids_json TEXT NOT NULL,
       PRIMARY KEY (instance_id, workflow_id)
     );
+    CREATE TABLE IF NOT EXISTS channel_shared_permission_sets (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS channel_shared_permission_items (
+      id TEXT PRIMARY KEY,
+      set_id TEXT NOT NULL REFERENCES channel_shared_permission_sets(id) ON DELETE CASCADE,
+      tool TEXT NOT NULL,
+      UNIQUE (set_id, tool)
+    );
+    CREATE TABLE IF NOT EXISTS channel_shared_permission_attachments (
+      id TEXT PRIMARY KEY,
+      set_id TEXT NOT NULL REFERENCES channel_shared_permission_sets(id) ON DELETE CASCADE,
+      workflow_id TEXT NOT NULL,
+      UNIQUE (set_id, workflow_id)
+    );
+    CREATE INDEX IF NOT EXISTS channel_shared_permission_workflow
+      ON channel_shared_permission_attachments(workflow_id);
+    CREATE TABLE IF NOT EXISTS channel_shared_permission_selections (
+      instance_id TEXT NOT NULL REFERENCES channel_instances(id) ON DELETE CASCADE,
+      attachment_id TEXT NOT NULL REFERENCES channel_shared_permission_attachments(id) ON DELETE CASCADE,
+      item_id TEXT NOT NULL REFERENCES channel_shared_permission_items(id) ON DELETE CASCADE,
+      PRIMARY KEY (instance_id, attachment_id, item_id)
+    );
+    CREATE INDEX IF NOT EXISTS channel_shared_permission_selection_attachment
+      ON channel_shared_permission_selections(attachment_id);
+    CREATE INDEX IF NOT EXISTS channel_shared_permission_selection_item
+      ON channel_shared_permission_selections(item_id);
     CREATE TABLE IF NOT EXISTS channel_values (
       instance_id TEXT NOT NULL REFERENCES channel_instances(id) ON DELETE CASCADE,
       key TEXT NOT NULL,

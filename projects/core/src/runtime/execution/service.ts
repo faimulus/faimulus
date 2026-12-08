@@ -418,6 +418,44 @@ export interface WorkflowExecutionServiceOptions {
 export class WorkflowExecutionService {
   constructor(private readonly dependencies: WorkflowExecutionServiceOptions) {}
 
+  /** Resolves an exact tool name without borrowing a user's credentials. */
+  async hasRegisteredTool(
+    toolsetName: string,
+    toolName: string,
+  ): Promise<boolean> {
+    const { workflowCatalog, baseToolsetCatalog, toolsetRegistryStore } =
+      this.dependencies;
+    if (toolsetName === "workflow") return workflowCatalog.has(toolName);
+    if (baseToolsetCatalog.has(toolsetName))
+      return (await baseToolsetCatalog.get(toolsetName).listTools()).some(
+        ({ name }) => name === toolName,
+      );
+
+    const record = await toolsetRegistryStore.get(toolsetName);
+    if (!record?.enabled) return false;
+    if (record.provider.auth) {
+      // A user-authenticated provider's live list is not an administrative
+      // catalog. Use the exact names configured by the host instead.
+      return (
+        record.provider.allowedTools?.includes(toolName) ??
+        (await toolsetRegistryStore.listPolicies()).some(
+          (policy) =>
+            policy.toolsetName === toolsetName && policy.toolName === toolName,
+        )
+      );
+    }
+
+    const { definitions } = await toHttpDefinitions([record], {});
+    const remote = await createToolsetCatalogFromHttpMcp(definitions);
+    try {
+      return (await remote.catalog.get(toolsetName).listTools()).some(
+        ({ name }) => name === toolName,
+      );
+    } finally {
+      await remote.close();
+    }
+  }
+
   // Execution service scope: build one execution attempt's runtime dependencies
   // (models/toolsets/policies/remote config). It does not queue, persist, or
   // retry runs; those lifecycle concerns belong to AsyncRunService.

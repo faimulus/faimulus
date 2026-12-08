@@ -11,6 +11,17 @@ import {
   type SqliteDatabaseSource,
 } from "../../persistence/sqlite/database";
 import { migrateChannelDatabase } from "../../persistence/sqlite/migrations";
+import { FaimulusError } from "../../errors";
+import {
+  SharedPermissionsStore,
+  type SharedPermission,
+} from "./shared-permissions-store";
+
+export interface ChannelPermissionProfile {
+  permissionIds: string[] | null;
+  sharedPermissionIds: string[];
+  sharedPermissions: SharedPermission[];
+}
 
 /** Persisted representation of channel instance. */
 export interface ChannelInstanceRecord {
@@ -37,6 +48,11 @@ export interface ChannelStore {
     values: { enabled: boolean; config: JsonObject },
   ): ChannelInstanceRecord | undefined;
   deleteInstance(id: string): boolean;
+  readonly sharedPermissions: SharedPermissionsStore;
+  permissionSelections(
+    instanceId: string,
+    workflowId: string,
+  ): ChannelPermissionProfile;
   permissionProfile(
     instanceId: string,
     workflowId: string,
@@ -44,9 +60,14 @@ export interface ChannelStore {
   setPermissionProfile(
     instanceId: string,
     workflowId: string,
-    permissionIds: readonly string[],
+    permissionIds: readonly string[] | null,
+    sharedPermissionIds?: readonly string[],
   ): void;
-  deletePermissionProfile(instanceId: string, workflowId: string): void;
+  deletePermissionProfile(
+    instanceId: string,
+    workflowId: string,
+    allowSharedReset?: boolean,
+  ): void;
   scopedStore(instanceId: string): ScopedChannelStore;
   scopedSecrets(instanceId: string): ScopedChannelSecretStore;
   hasCompletion(instanceId: string, runId: string): boolean;
@@ -75,12 +96,14 @@ export class SqliteChannelStore implements ChannelStore {
   private readonly db;
   private readonly connection: SqliteConnection;
   private readonly key: Buffer;
+  readonly sharedPermissions: SharedPermissionsStore;
 
   constructor(source: SqliteDatabaseSource, encryptionKey: string) {
     this.key = decodeEncryptionKey(encryptionKey);
     this.connection = resolveSqliteConnection(source);
     this.db = this.connection.database;
     migrateChannelDatabase(this.db);
+    this.sharedPermissions = new SharedPermissionsStore(this.db);
   }
 
   /** Returns channel instances visible to the SQLite channel store. */
@@ -168,19 +191,82 @@ export class SqliteChannelStore implements ChannelStore {
   setPermissionProfile(
     instanceId: string,
     workflowId: string,
-    permissionIds: readonly string[],
+    permissionIds: readonly string[] | null,
+    sharedPermissionIds?: readonly string[],
   ): void {
-    this.db
-      .prepare(
-        `INSERT INTO channel_permission_profiles (instance_id, workflow_id, permission_ids_json)
-         VALUES (?, ?, ?)
-         ON CONFLICT(instance_id, workflow_id) DO UPDATE SET
-           permission_ids_json = excluded.permission_ids_json`,
-      )
-      .run(instanceId, workflowId, JSON.stringify(permissionIds));
+    this.profileTransaction("BEGIN IMMEDIATE", () => {
+      if (sharedPermissionIds !== undefined)
+        this.sharedPermissions.select(
+          instanceId,
+          workflowId,
+          sharedPermissionIds,
+        );
+      if (permissionIds === null) {
+        this.clearManifestSelection(instanceId, workflowId);
+      } else {
+        this.db
+          .prepare(
+            `INSERT INTO channel_permission_profiles (instance_id, workflow_id, permission_ids_json)
+             VALUES (?, ?, ?)
+             ON CONFLICT(instance_id, workflow_id) DO UPDATE SET
+               permission_ids_json = excluded.permission_ids_json`,
+          )
+          .run(instanceId, workflowId, JSON.stringify(permissionIds));
+      }
+    });
   }
 
-  deletePermissionProfile(instanceId: string, workflowId: string): void {
+  permissionSelections(
+    instanceId: string,
+    workflowId: string,
+  ): ChannelPermissionProfile {
+    return this.profileTransaction("BEGIN", () => {
+      const shared = this.sharedPermissions.forProfile(instanceId, workflowId);
+      return {
+        permissionIds: this.permissionProfile(instanceId, workflowId) ?? null,
+        sharedPermissionIds: shared
+          .filter(({ selected }) => selected)
+          .map(({ permission }) => permission.id),
+        sharedPermissions: shared.map(({ permission }) => permission),
+      };
+    });
+  }
+
+  deletePermissionProfile(
+    instanceId: string,
+    workflowId: string,
+    allowSharedReset = true,
+  ): void {
+    this.profileTransaction("BEGIN IMMEDIATE", () => {
+      if (
+        this.sharedPermissions.clear(instanceId, workflowId) &&
+        !allowSharedReset
+      )
+        throw new FaimulusError(
+          "CHANNEL_PERMISSION_ADMIN_REQUIRED",
+          "An administrator key is required to reset a shared selection.",
+          "forbidden",
+        );
+      this.clearManifestSelection(instanceId, workflowId);
+    });
+  }
+
+  private profileTransaction<T>(
+    begin: "BEGIN" | "BEGIN IMMEDIATE",
+    operation: () => T,
+  ): T {
+    this.db.exec(begin);
+    try {
+      const result = operation();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  private clearManifestSelection(instanceId: string, workflowId: string): void {
     this.db
       .prepare(
         `DELETE FROM channel_permission_profiles

@@ -482,6 +482,8 @@ export async function createFaimulusApplication(
       asyncRuns,
       runStore: runs,
       channelStore: channels,
+      registeredTool: (toolsetName, toolName) =>
+        execution.hasRegisteredTool(toolsetName, toolName),
     });
     channelRuntime = new ChannelRuntime(
       channelDrivers,

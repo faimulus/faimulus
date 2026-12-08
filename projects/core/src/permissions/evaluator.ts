@@ -26,7 +26,10 @@ function matches(schema: unknown, value: unknown): boolean {
   }
 }
 
-function matchesTool(capabilityTool: string, requestedTool: string): boolean {
+export function matchesTool(
+  capabilityTool: string,
+  requestedTool: string,
+): boolean {
   if (capabilityTool === requestedTool) return true;
   const slash = capabilityTool.indexOf("/");
   return (

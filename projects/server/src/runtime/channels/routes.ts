@@ -24,6 +24,7 @@ import type {
 import type { ChannelIntegrationRegistry } from "@faimulus/core";
 import { authenticateChannelIntegration } from "./authentication";
 import { errorBody } from "../../http/errors";
+import { registerSharedPermissionRoutes } from "./shared-permission-routes";
 
 interface ChannelRunBody {
   channelInstanceId: string;
@@ -51,7 +52,8 @@ interface PermissionProfileParams {
 }
 
 interface PermissionProfileBody {
-  permissionIds: string[];
+  permissionIds: string[] | null;
+  sharedPermissionIds?: string[];
 }
 
 const jsonObjectSchema = {
@@ -238,6 +240,7 @@ export function registerChannelHostRoutes(
     secret: string;
     client: LocalFaimulusClient;
     authorizationStore: AuthorizationStore;
+    permissionAdminKey?: string;
   },
 ): void {
   app.get("/api/channels/host/drivers", async () =>
@@ -289,11 +292,23 @@ export function registerChannelHostRoutes(
   );
   const profilePath =
     "/api/channels/host/instances/:id/workflows/:workflowId/permission-profile";
+  const adminKey =
+    options.permissionAdminKey && Buffer.from(options.permissionAdminKey);
+  const isAdmin = (request: FastifyRequest): boolean => {
+    const bearer = request.headers.authorization;
+    if (!adminKey || !bearer?.startsWith("Bearer ")) return false;
+    const supplied = Buffer.from(bearer.slice(7));
+    return (
+      supplied.length === adminKey.length && timingSafeEqual(supplied, adminKey)
+    );
+  };
+  registerSharedPermissionRoutes(app, options.client, isAdmin);
   const requireApiKey = async (
     request: FastifyRequest,
     reply: FastifyReply,
   ) => {
     const bearer = request.headers.authorization;
+    if (isAdmin(request)) return;
     if (
       !bearer?.startsWith("Bearer ") ||
       !options.authorizationStore.authenticateApiKey(bearer.slice(7))
@@ -305,9 +320,8 @@ export function registerChannelHostRoutes(
   app.get<{ Params: PermissionProfileParams }>(
     profilePath,
     { onRequest: requireApiKey },
-    async ({ params: { id, workflowId } }) => ({
-      permissionIds: options.client.permissionProfile(id, workflowId) ?? null,
-    }),
+    async ({ params: { id, workflowId } }) =>
+      options.client.permissionSelections(id, workflowId),
   );
   app.put<{ Params: PermissionProfileParams; Body: PermissionProfileBody }>(
     profilePath,
@@ -319,21 +333,47 @@ export function registerChannelHostRoutes(
           additionalProperties: false,
           required: ["permissionIds"],
           properties: {
-            permissionIds: { type: "array", items: { type: "string" } },
+            permissionIds: {
+              type: ["array", "null"],
+              items: { type: "string" },
+            },
+            sharedPermissionIds: { type: "array", items: { type: "string" } },
           },
         },
       },
     },
-    async ({ params: { id, workflowId }, body: { permissionIds } }) => {
-      options.client.setPermissionProfile(id, workflowId, permissionIds);
-      return { permissionIds };
+    async (request, reply) => {
+      const { id, workflowId } = request.params;
+      const { permissionIds, sharedPermissionIds } = request.body;
+      if (sharedPermissionIds !== undefined && !isAdmin(request))
+        return reply
+          .status(403)
+          .send(
+            errorBody(
+              "CHANNEL_PERMISSION_ADMIN_REQUIRED",
+              "An administrator key is required to change a shared selection.",
+            ),
+          );
+      options.client.setPermissionProfile(
+        id,
+        workflowId,
+        permissionIds,
+        sharedPermissionIds,
+      );
+      return sharedPermissionIds === undefined
+        ? { permissionIds }
+        : {
+            permissionIds,
+            sharedPermissionIds: [...new Set(sharedPermissionIds)],
+          };
     },
   );
   app.delete<{ Params: PermissionProfileParams }>(
     profilePath,
     { onRequest: requireApiKey },
-    async ({ params: { id, workflowId } }, reply) => {
-      options.client.deletePermissionProfile(id, workflowId);
+    async (request, reply) => {
+      const { id, workflowId } = request.params;
+      options.client.deletePermissionProfile(id, workflowId, isAdmin(request));
       return reply.status(204).send();
     },
   );

@@ -21,6 +21,7 @@ import type {
 import { launchAuthorization } from "../authorization/launch";
 import { workflowReferenceKey } from "../../workflow/path";
 import { resolveRunPermissions } from "../../permissions/run-permissions";
+import { matchesTool } from "../../permissions/evaluator";
 import { FaimulusError } from "../../errors";
 import type { ChannelStore } from "./store";
 
@@ -47,16 +48,31 @@ export class LocalFaimulusClient implements FaimulusClient {
       asyncRuns: AsyncRunService;
       runStore: RunStore;
       channelStore: ChannelStore;
+      registeredTool: (
+        toolsetName: string,
+        toolName: string,
+      ) => Promise<boolean>;
     },
   ) {}
 
   /** Returns workflows visible to the local Faimulus client. */
-  async workflows(): Promise<readonly ChannelWorkflowDescriptor[]> {
+  async workflows(): Promise<
+    readonly (ChannelWorkflowDescriptor & {
+      permissions: { id: string; tool: string; optional: boolean }[];
+    })[]
+  > {
     return this.options.workflows().map(({ manifest, origin }) => ({
       id: manifest.id,
       name: manifest.name,
       description: manifest.description,
       origin,
+      permissions: (manifest.permissions?.tools ?? []).map(
+        ({ id, tool, required }) => ({
+          id,
+          tool,
+          optional: required === false,
+        }),
+      ),
     }));
   }
 
@@ -69,29 +85,68 @@ export class LocalFaimulusClient implements FaimulusClient {
     );
   }
 
+  permissionSelections(channelInstanceId: string, workflowId: string) {
+    this.requireInstance(channelInstanceId);
+    return this.options.channelStore.permissionSelections(
+      channelInstanceId,
+      workflowId,
+    );
+  }
+
   setPermissionProfile(
     channelInstanceId: string,
     workflowId: string,
-    permissionIds: readonly string[],
+    permissionIds: readonly string[] | null,
+    sharedPermissionIds?: readonly string[],
   ): void {
     this.requireInstance(channelInstanceId);
     const workflow = this.workflow(workflowId);
     resolveRunPermissions(
       workflow.manifest.permissions?.tools ?? [],
-      permissionIds,
+      permissionIds ?? undefined,
     );
     this.options.channelStore.setPermissionProfile(
       channelInstanceId,
       workflowId,
       permissionIds,
+      sharedPermissionIds,
     );
   }
 
-  deletePermissionProfile(channelInstanceId: string, workflowId: string): void {
+  get sharedPermissionSets() {
+    return this.options.channelStore.sharedPermissions;
+  }
+
+  async addSharedPermissionItem(setId: string, tool: string) {
+    const qualified = /^([^/*]+)\/([^/*]+)$/.exec(tool);
+    if (
+      tool.trim() !== tool ||
+      !qualified ||
+      !(await this.options.registeredTool(qualified[1], qualified[2]))
+    )
+      throw new FaimulusError(
+        "INVALID_SHARED_PERMISSION_TOOL",
+        "Specify one registered tool by its fully qualified name.",
+        "invalid-input",
+      );
+    return this.sharedPermissionSets.addItem(setId, tool);
+  }
+
+  attachSharedPermissionSet(setId: string, workflowId: string) {
+    this.workflow(workflowId);
+    return this.sharedPermissionSets.attach(setId, workflowId);
+  }
+
+  deletePermissionProfile(
+    channelInstanceId: string,
+    workflowId: string,
+    allowSharedReset = true,
+  ): void {
     this.requireInstance(channelInstanceId);
     this.options.channelStore.deletePermissionProfile(
       channelInstanceId,
       workflowId,
+      allowSharedReset,
     );
   }
 
@@ -128,13 +183,28 @@ export class LocalFaimulusClient implements FaimulusClient {
     if (existing) return { runId: existing.id, status: existing.status };
 
     const workflow = this.workflow(request.workflowId);
-    const permissions = resolveRunPermissions(
-      workflow.manifest.permissions?.tools ?? [],
-      this.options.channelStore.permissionProfile(
-        channelInstanceId,
-        request.workflowId,
-      ),
+    const declared = workflow.manifest.permissions?.tools ?? [];
+    const profile = this.options.channelStore.permissionSelections(
+      channelInstanceId,
+      request.workflowId,
     );
+    const permissions = resolveRunPermissions(
+      declared,
+      profile.permissionIds ?? undefined,
+    );
+    const selected = new Set(profile.sharedPermissionIds);
+    const included = new Set<string>();
+    for (const { id, tool } of profile.sharedPermissions) {
+      // Check every declaration, including disabled manifest capabilities.
+      if (
+        !selected.has(id) ||
+        included.has(tool) ||
+        declared.some((capability) => matchesTool(capability.tool, tool))
+      )
+        continue;
+      permissions.push({ id: `shared:${id}`, tool, required: false });
+      included.add(tool);
+    }
     const run = await this.options.asyncRuns.enqueueValidated({
       workflowReference: workflowReferenceKey(workflow),
       input: request.input,

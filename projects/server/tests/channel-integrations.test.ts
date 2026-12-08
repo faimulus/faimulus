@@ -5,8 +5,11 @@ import path from "node:path";
 import type { ChannelDriverDefinition } from "@faimulus/driver-sdk";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildApp } from "./test-app";
-import { SqliteRunStore } from "@faimulus/core";
-import { ChannelIntegrationRegistry } from "@faimulus/core";
+import {
+  ChannelIntegrationRegistry,
+  SqliteRunStore,
+  ToolsetCatalog,
+} from "@faimulus/core";
 
 const directories: string[] = [];
 
@@ -18,14 +21,15 @@ afterEach(async () => {
   );
 });
 
-async function workflowRoot(): Promise<string> {
+async function workflowRoot(permissions = ""): Promise<string> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "faimulus-channel-"));
   directories.push(root);
   const directory = path.join(root, "echo");
   await fs.mkdir(directory);
   await fs.writeFile(
     path.join(directory, "manifest.yaml"),
-    "schemaVersion: 1\nid: echo\nname: Echo\ndescription: Echo input.\nflow: flow.yaml\n",
+    "schemaVersion: 1\nid: echo\nname: Echo\ndescription: Echo input.\nflow: flow.yaml\n" +
+      permissions,
   );
   await fs.writeFile(
     path.join(directory, "flow.yaml"),
@@ -82,7 +86,14 @@ describe("channel integration API", () => {
       }),
     };
     const app = await buildApp({
-      workflowRoot: await workflowRoot(),
+      workflowRoot: await workflowRoot(`permissions:
+  tools:
+    - id: read-optional
+      tool: example/read
+      required: false
+    - id: read-fixed
+      tool: example/status
+`),
       channelDrivers: [driver],
       channelSecretKey: randomBytes(32).toString("base64"),
       channelDataFile: ":memory:",
@@ -104,6 +115,10 @@ describe("channel integration API", () => {
         name: "Echo",
         description: "Echo input.",
         origin: { sourceId: "application", readonly: false },
+        permissions: [
+          { id: "read-optional", tool: "example/read", optional: true },
+          { id: "read-fixed", tool: "example/status", optional: false },
+        ],
       },
     ]);
     const created = await app.inject({
@@ -138,6 +153,8 @@ describe("channel integration API", () => {
     expect((await app.inject({ method: "DELETE", url })).statusCode).toBe(401);
     expect((await app.inject({ url, headers })).json()).toEqual({
       permissionIds: null,
+      sharedPermissionIds: [],
+      sharedPermissions: [],
     });
     const saved = await app.inject({
       method: "PUT",
@@ -148,6 +165,8 @@ describe("channel integration API", () => {
     expect(saved.statusCode).toBe(200);
     expect((await app.inject({ url, headers })).json()).toEqual({
       permissionIds: [],
+      sharedPermissionIds: [],
+      sharedPermissions: [],
     });
     const invalid = await app.inject({
       method: "PUT",
@@ -161,16 +180,293 @@ describe("channel integration API", () => {
     });
     expect((await app.inject({ url, headers })).json()).toEqual({
       permissionIds: [],
+      sharedPermissionIds: [],
+      sharedPermissions: [],
     });
     expect(
       (await app.inject({ method: "DELETE", url, headers })).statusCode,
     ).toBe(204);
     expect((await app.inject({ url, headers })).json()).toEqual({
       permissionIds: null,
+      sharedPermissionIds: [],
+      sharedPermissions: [],
     });
     expect(starts).toEqual(["support"]);
     await app.close();
     expect(stops).toEqual(["support"]);
+  });
+
+  it("administrates shared sets and keeps each channel-workflow selection independent", async () => {
+    const root = await workflowRoot();
+    await fs.cp(path.join(root, "echo"), path.join(root, "other"), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(root, "other", "manifest.yaml"),
+      `schemaVersion: 1
+id: other
+name: Other
+description: An independently published workflow.
+flow: flow.yaml
+tool:
+  name: lookup
+  description: Look up a value.
+  inputSchema: { type: object }
+`,
+    );
+    const app = await buildApp({
+      workflowRoot: root,
+      channelPermissionAdminKey: "admin-test-key",
+      channelSecretKey: randomBytes(32).toString("base64"),
+      channelDataFile: ":memory:",
+      channelDrivers: [
+        {
+          type: "test-driver",
+          displayName: "Test driver",
+          configSchema: { type: "object" },
+          createChannel: () => {
+            throw new Error("Disabled channels must not be started");
+          },
+        },
+      ],
+      toolsetCatalog: new ToolsetCatalog([
+        [
+          "calendar",
+          {
+            listTools: async () => [{ name: "read" }, { name: "agenda" }],
+            callTool: async () => undefined,
+          },
+        ],
+      ]),
+    });
+    try {
+      const admin = { authorization: "Bearer admin-test-key" };
+      const webhook = { authorization: "Bearer application-test-key" };
+      const base = "/api/channels/host/shared-permission-sets";
+      const request = (
+        method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+        url: string,
+        payload?: object,
+        headers: Record<string, string> = admin,
+      ) => app.inject({ method, url, payload, headers });
+      for (const headers of [
+        {},
+        webhook,
+        { authorization: "Bearer wrong-test-key" },
+      ]) {
+        expect(
+          (await request("GET", base, undefined, headers)).statusCode,
+        ).toBe(401);
+        expect(
+          (await request("POST", base, { name: "Calendar" }, headers))
+            .statusCode,
+        ).toBe(401);
+      }
+      expect((await request("GET", base)).json()).toEqual([]);
+      const created = await request("POST", base, { name: "Calendar" });
+      expect(created.statusCode).toBe(201);
+      const set = created.json<{ id: string; name: string }>();
+      const setUrl = `${base}/${set.id}`;
+      const items = `${setUrl}/items`;
+      for (const tool of [
+        "calendar",
+        "calendar/*",
+        "calendar/r*",
+        "calendar/missing",
+        "unknown/read",
+        "workflow/missing",
+      ]) {
+        expect((await request("POST", items, { tool })).json()).toMatchObject({
+          error: { code: "INVALID_SHARED_PERMISSION_TOOL" },
+        });
+      }
+      expect(
+        (await request("POST", items, { tool: "workflow/lookup" })).statusCode,
+      ).toBe(201);
+      const read = (
+        await request("POST", items, { tool: "calendar/read" })
+      ).json<{ id: string; tool: string }>();
+      expect(
+        (await request("POST", items, { tool: "calendar/read" })).statusCode,
+      ).toBe(409);
+
+      const attach = (workflowId: string) =>
+        `${setUrl}/workflows/${workflowId}`;
+      expect(
+        (await request("PUT", attach("echo"), undefined, webhook)).statusCode,
+      ).toBe(401);
+      expect((await request("PUT", attach("unknown"))).statusCode).toBe(404);
+      const echo = (await request("PUT", attach("echo"))).json<{
+        id: string;
+      }>();
+      expect((await request("PUT", attach("echo"))).json()).toEqual(echo);
+      expect((await request("PUT", attach("other"))).statusCode).toBe(200);
+      expect((await request("GET", base)).json()).toMatchObject([
+        {
+          ...set,
+          items: expect.arrayContaining([read]),
+          attachments: [
+            { id: echo.id, workflowId: "echo" },
+            { workflowId: "other" },
+          ],
+        },
+      ]);
+
+      for (const id of ["support", "sales"]) {
+        expect(
+          (
+            await request("POST", "/api/channels/host/instances", {
+              id,
+              type: "test-driver",
+              enabled: false,
+              config: {},
+            })
+          ).statusCode,
+        ).toBe(201);
+      }
+      const profile = (instanceId: string, workflowId = "echo") =>
+        `/api/channels/host/instances/${instanceId}/workflows/${workflowId}/permission-profile`;
+      const support = profile("support");
+      const sales = profile("sales");
+      const other = profile("support", "other");
+      const getProfile = async (url: string) =>
+        (await request("GET", url)).json<{
+          permissionIds: string[] | null;
+          sharedPermissionIds: string[];
+          sharedPermissions: { id: string; tool: string; set: typeof set }[];
+        }>();
+      const readId = async (url: string) =>
+        (await getProfile(url)).sharedPermissions.find(
+          ({ tool }) => tool === "calendar/read",
+        )!.id;
+      const id = await readId(support);
+      const otherId = await readId(other);
+      expect(otherId).not.toBe(id);
+      expect((await getProfile(sales)).sharedPermissionIds).toEqual([]);
+      expect(
+        (
+          await request(
+            "PUT",
+            support,
+            { permissionIds: [], sharedPermissionIds: [id] },
+            webhook,
+          )
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await request("PUT", support, {
+            permissionIds: null,
+            sharedPermissionIds: [id],
+          })
+        ).json(),
+      ).toEqual({
+        permissionIds: null,
+        sharedPermissionIds: [id],
+      });
+      expect((await getProfile(support)).permissionIds).toBeNull();
+      expect((await getProfile(sales)).sharedPermissionIds).toEqual([]);
+      expect((await getProfile(other)).sharedPermissionIds).toEqual([]);
+      expect(
+        (
+          await request("PUT", other, {
+            permissionIds: [],
+            sharedPermissionIds: [otherId],
+          })
+        ).statusCode,
+      ).toBe(200);
+
+      expect(
+        (await request("PUT", support, { permissionIds: [] }, webhook)).json(),
+      ).toEqual({ permissionIds: [] });
+      const previous = await getProfile(support);
+      expect(previous.sharedPermissionIds).toEqual([id]);
+      const invalid = await request("PUT", support, {
+        permissionIds: null,
+        sharedPermissionIds: [id, otherId],
+      });
+      expect(invalid.statusCode).toBe(400);
+      expect(invalid.json()).toMatchObject({
+        error: { code: "INVALID_SHARED_PERMISSION_SELECTION" },
+      });
+      expect(await getProfile(support)).toEqual(previous);
+      expect(
+        (await request("DELETE", support, undefined, webhook)).statusCode,
+      ).toBe(403);
+      expect(await getProfile(support)).toEqual(previous);
+
+      expect(
+        (await request("PATCH", setUrl, { name: "Calendar read-only" }))
+          .statusCode,
+      ).toBe(200);
+      expect(
+        (await request("POST", items, { tool: "calendar/agenda" })).statusCode,
+      ).toBe(201);
+      expect(await getProfile(support)).toMatchObject({
+        sharedPermissionIds: [id],
+        sharedPermissions: expect.arrayContaining([
+          {
+            id,
+            tool: "calendar/read",
+            set: { id: set.id, name: "Calendar read-only" },
+          },
+          expect.objectContaining({ tool: "calendar/agenda" }),
+        ]),
+      });
+
+      expect((await request("DELETE", `${items}/${read.id}`)).statusCode).toBe(
+        204,
+      );
+      const replacement = await request("POST", items, {
+        tool: "calendar/read",
+      });
+      expect(replacement.statusCode).toBe(201);
+      expect(replacement.json().id).not.toBe(read.id);
+      const replacementId = await readId(support);
+      expect(replacementId).not.toBe(id);
+      expect((await getProfile(support)).sharedPermissionIds).toEqual([]);
+      expect((await getProfile(other)).sharedPermissionIds).toEqual([]);
+      const selectRead = () =>
+        request("PUT", support, {
+          permissionIds: [],
+          sharedPermissionIds: [replacementId],
+        });
+      expect((await selectRead()).statusCode).toBe(200);
+      expect(
+        (
+          await request("PUT", support, {
+            permissionIds: [],
+            sharedPermissionIds: [],
+          })
+        ).statusCode,
+      ).toBe(200);
+      expect((await getProfile(support)).sharedPermissionIds).toEqual([]);
+      expect((await selectRead()).statusCode).toBe(200);
+      expect((await request("DELETE", attach("echo"))).statusCode).toBe(204);
+      expect((await request("PUT", attach("echo"))).json().id).not.toBe(
+        echo.id,
+      );
+      const reattachedId = await readId(support);
+      expect(reattachedId).not.toBe(replacementId);
+      expect((await getProfile(support)).sharedPermissionIds).toEqual([]);
+      expect(
+        (
+          await request("PUT", support, {
+            permissionIds: [],
+            sharedPermissionIds: [reattachedId],
+          })
+        ).statusCode,
+      ).toBe(200);
+      expect((await request("DELETE", support)).statusCode).toBe(204);
+      expect(await getProfile(support)).toMatchObject({
+        permissionIds: null,
+        sharedPermissionIds: [],
+      });
+      expect((await request("DELETE", setUrl)).statusCode).toBe(204);
+      expect((await getProfile(other)).sharedPermissions).toEqual([]);
+    } finally {
+      await app.close();
+    }
   });
 
   it("persists channel callback correlation across store restarts", async () => {

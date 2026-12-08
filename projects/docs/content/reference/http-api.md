@@ -186,6 +186,71 @@ These routes are served by the Faimulus server and require an admin session when
 
 Channel workflow completions are normally delivered in-process. The callback endpoint requires `X-Faimulus-Signature: sha256=<hex>` over the exact JSON body.
 
+### Local channel tool permissions
+
+Send `Authorization: Bearer <channel-permission-admin-key>` from the trusted backend for the following management calls. Configure the secret with `CHANNEL_PERMISSION_ADMIN_KEY`, not `APPLICATION_API_KEY`, and do not send it to the browser. If unset, shared set management and shared selection changes are unavailable.
+
+Shared set paths below are relative to `/api/channels/host/shared-permission-sets`.
+
+| Method | Relative path                   | Body and response                                                                             |
+| ------ | ------------------------------- | --------------------------------------------------------------------------------------------- |
+| GET    | (collection)                    | `200`, array of sets with `items` and `attachments`                                           |
+| POST   | (collection)                    | `{"name":"Calendar – read"}` → `201`, `{"id":"<set-id>","name":"Calendar – read"}`            |
+| PATCH  | `/:setId`                       | `{"name":"Calendar – read only"}` → `200`, updated `{id,name}`                                |
+| DELETE | `/:setId`                       | `204`, removes the set and its attachments and selections                                     |
+| POST   | `/:setId/items`                 | `{"tool":"calendar/list_events"}` → `201`, `{"id":"<item-id>","tool":"calendar/list_events"}` |
+| DELETE | `/:setId/items/:itemId`         | `204`, removes the item and its selections                                                    |
+| PUT    | `/:setId/workflows/:workflowId` | No body → `200`, `{"id":"<attachment-id>","workflowId":"briefing"}`                           |
+| DELETE | `/:setId/workflows/:workflowId` | `204`, detaches the set and clears selections for that attachment                             |
+
+For example, after creating a set, adding a tool, and attaching the set to two published workflows, the collection returns:
+
+```json
+[
+  {
+    "id": "<set-id>",
+    "name": "Calendar – read",
+    "items": [{ "id": "<item-id>", "tool": "calendar/list_events" }],
+    "attachments": [
+      { "id": "<attachment-id>", "workflowId": "briefing" },
+      { "id": "<another-attachment-id>", "workflowId": "planning" }
+    ]
+  }
+]
+```
+
+Use an exact registered `<toolset>/<tool>` or `workflow/<tool-name>`; the latter uses the name under the published manifest's `tool`, not the workflow ID. Wildcards and bare toolset names return `400`. For user-authenticated MCP toolsets, registration uses host-configured names in `allowedTools`, or exact tool names in `policies` if no allowlist is configured. It does not connect as the administrator. Adding a duplicate tool to the same set returns `409`. Replace a tool by deleting the old item and adding the new one. Repeating an attachment PUT preserves its ID; detaching and attaching again does not.
+
+For Faimy's per-channel editor, use `GET /api/channels/host/workflows` to list published workflows and their active manifest `permissions: [{id,tool,optional}]`. Then use `GET /api/channels/host/instances/:id/workflows/:workflowId/permission-profile` for the selected channel and workflow:
+
+```json
+{
+  "permissionIds": null,
+  "sharedPermissionIds": [],
+  "sharedPermissions": [
+    {
+      "id": "<profile-permission-id>",
+      "tool": "calendar/list_events",
+      "set": { "id": "<set-id>", "name": "Calendar – read" }
+    }
+  ]
+}
+```
+
+Treat the IDs in `sharedPermissions` as opaque. Use those IDs, not the item IDs from set management, for the checkboxes and profile PUT. For example, to keep the default manifest behavior and enable the shared item:
+
+```http
+PUT /api/channels/host/instances/support/workflows/briefing/permission-profile HTTP/1.1
+Authorization: Bearer <channel-permission-admin-key>
+Content-Type: application/json
+
+{"permissionIds":null,"sharedPermissionIds":["<profile-permission-id>"]}
+```
+
+The `200` response echoes the saved selections: `{"permissionIds":null,"sharedPermissionIds":["<profile-permission-id>"]}`. Use `permissionIds: []` to disable the explicitly optional manifest permissions, or `null` to restore manifest defaults. Omitting `sharedPermissionIds` leaves the shared selection unchanged; use `[]` to clear it. An invalid ID returns `400` without changing either selection. After a stale shared ID error, reload the profile catalog rather than reusing the old ID. An authorized DELETE on the same path clears both layers and returns `204`.
+
+The application API key still works for profile GET, manifest-only PUT, and DELETE of a profile with no shared selection. Shared PUT and DELETE of a profile with a shared selection require the separate administrator key; the application key receives `403` for those changes. No other channel or webhook auth changes.
+
 # Memories
 
 | Method | Path                          | Result                                                              |
