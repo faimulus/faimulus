@@ -46,6 +46,7 @@ export type {
   SecretResolver,
 } from "./nodes/http-request";
 export { interactionQuestions } from "./workflow/interaction-response";
+export { workflowNodeStateAccess } from "./workflow/state";
 export { AiModelCatalog } from "./ai/catalog";
 export { AiProviderRegistry } from "./ai/provider";
 export { ToolsetCatalog, MissingToolsetError } from "./toolsets/catalog";
@@ -68,6 +69,7 @@ export type {
   NodeExecutionEnvelope,
   WorkflowDocument,
   WorkflowRunResult,
+  WorkflowStateField,
   InteractionRequestSettings,
 } from "./workflow/contracts";
 export { type WorkspaceDriverIssue } from "./drivers/workspace-drivers";

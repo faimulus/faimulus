@@ -5,10 +5,11 @@ import type {
 } from "../workflow/contracts";
 import { describeError } from "../errors";
 
-/** Accepts either a sandboxed expression or a literal value for one input. */
+/** Accepts an expression, a literal value, or a declared state field. */
 export const nodeInputFieldSchema = z.union([
   z.object({ expr: z.string().trim().min(1) }).strict(),
   z.object({ value: z.unknown() }).strict(),
+  z.object({ fromState: z.string().min(1) }).strict(),
 ]);
 
 /**
@@ -18,6 +19,9 @@ export const nodeInputFieldSchema = z.union([
 export const commonNodeSchema = z.object({
   id: z.string().trim().min(1),
   input: z.record(z.string(), nodeInputFieldSchema).optional(),
+  writeState: z
+    .record(z.string().min(1), z.object({ from: z.literal("output") }).strict())
+    .optional(),
   inputSchema: z.unknown().optional(),
   outputSchema: z.unknown().optional(),
   timeoutMs: z.number().int().positive().optional(),

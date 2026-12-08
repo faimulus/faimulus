@@ -7,6 +7,7 @@ import type {
 } from "../../workflow/contracts";
 import type { NodeTypeDefinition } from "../registry";
 import { commonNodeSchema, failure, failureFromError } from "../common";
+import { snapshotWorkflowState } from "../../runners/built-in/state";
 import {
   ToolsetInvocationError,
   ToolsetSuspensionError,
@@ -136,6 +137,7 @@ export const toolCallNodeDefinition: NodeTypeDefinition<ToolCallNodeDef> = {
       await runtime.options.workflowCheckpointStore.createWorkflow({
         workflow: runtime.workflow,
         context,
+        state: snapshotWorkflowState(context),
         nodeId: node.id,
         request,
         pendingToolCall: question.toolCall,

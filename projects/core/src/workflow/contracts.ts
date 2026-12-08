@@ -1,9 +1,17 @@
 /** One statically assigned or dynamically evaluated node input field. */
 export type NodeInputField =
-  { expr: string; value?: never } | { value: unknown; expr?: never };
+  | { expr: string; value?: never; fromState?: never }
+  | { value: unknown; expr?: never; fromState?: never }
+  | { fromState: string; expr?: never; value?: never };
 
 /** Name-keyed inputs resolved immediately before a node executes. */
 export type NodeInput = Record<string, NodeInputField>;
+
+/** Schema and optional starting value for one run-scoped state field. */
+export interface WorkflowStateField {
+  schema: boolean | Record<string, unknown>;
+  initial?: unknown;
+}
 
 /** Generic node retry limits and fixed backoff. */
 export interface RetryPolicy {
@@ -84,6 +92,7 @@ export interface InteractionRequest extends InteractionRequestSettings {
 export interface WorkflowNodeBase {
   id: string;
   input?: NodeInput;
+  writeState?: Record<string, { from: "output" }>;
   inputSchema?: unknown;
   outputSchema?: unknown;
   timeoutMs?: number;
@@ -119,6 +128,7 @@ export interface WorkflowDocument {
   start: string;
   nodes: WorkflowNode[];
   connections: WorkflowConnection[];
+  state?: Record<string, WorkflowStateField>;
   metadata?: Record<string, unknown>;
 }
 

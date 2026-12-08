@@ -8,6 +8,7 @@ import type {
 import type { NodeTypeDefinition } from "../registry";
 import { commonNodeSchema, failure } from "../common";
 import { validateInteractionResponse } from "../../workflow/interaction-response";
+import { snapshotWorkflowState } from "../../runners/built-in/state";
 
 /** Requests one or more answers from a caller-selected responder. */
 export interface InteractionInputNodeDef extends WorkflowNodeBase {
@@ -47,6 +48,7 @@ export const interactionInputNodeDefinition: NodeTypeDefinition<InteractionInput
         await runtime.options.workflowCheckpointStore.createWorkflow({
           workflow: runtime.workflow,
           context,
+          state: snapshotWorkflowState(context),
           nodeId: node.id,
           request,
           parents: runtime.options.checkpointParents,

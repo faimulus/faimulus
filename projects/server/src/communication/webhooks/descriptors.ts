@@ -1,8 +1,9 @@
-import type {
-  DiscoveredWorkflow,
-  WebhookJsonInputField,
-  WorkflowDocument,
-  WorkspaceOrigin,
+import {
+  workflowNodeStateAccess,
+  type DiscoveredWorkflow,
+  type WebhookJsonInputField,
+  type WorkflowDocument,
+  type WorkspaceOrigin,
 } from "@faimulus/core";
 
 /** Data contract describing webhook descriptor. */
@@ -51,6 +52,8 @@ export interface WorkflowGraphDescriptor {
     label: string;
     type: string;
     config: Record<string, unknown>;
+    reads?: string[];
+    writes?: string[];
     content?: {
       kind: "script" | "prompt";
       text: string;
@@ -243,6 +246,7 @@ export function workflowGraphDescriptor(
     startNodeId: workflow.start,
     nodes: workflow.nodes.map((node) => {
       const content = nodeContent(node);
+      const { reads, writes } = workflowNodeStateAccess(node);
       return {
         id: node.id,
         label: node.id
@@ -253,6 +257,8 @@ export function workflowGraphDescriptor(
           .join(" "),
         type: node.type,
         config: sanitizeNodeConfig(node),
+        ...(reads.length ? { reads } : {}),
+        ...(writes.length ? { writes } : {}),
         ...(content ? { content } : {}),
       };
     }),

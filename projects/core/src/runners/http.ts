@@ -90,6 +90,11 @@ export class HttpWorkflowRunner implements ExternalRunner {
       workflow,
       ...(configuration.workflows?.map(({ workflow: child }) => child) ?? []),
     ];
+    if (
+      documents.some((document) => document.state !== undefined) &&
+      !capabilities.runtimeServices?.includes("workflow-state")
+    )
+      return false;
     const unsupported = new Set([
       "interaction-input",
       "memory-value-read",

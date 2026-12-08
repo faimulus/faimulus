@@ -25,6 +25,12 @@ import type {
 import type { RunWorkflowOptions } from "./contracts";
 import { requiresRoutedTraversal } from "./execution-mode";
 import {
+  initializeWorkflowState,
+  publishWorkflowState,
+  readWorkflowState,
+  snapshotWorkflowState,
+} from "./state";
+import {
   evaluateToolPermission,
   visibleWorkflowCapabilities,
 } from "../../permissions/evaluator";
@@ -174,6 +180,31 @@ export function validateJsonSchema(
   return valid
     ? { valid: true }
     : { valid: false, details: validate.errors ?? [] };
+}
+
+/** Validates and publishes writes before a node is reported as successful. */
+export function completeNodeOutput(
+  context: WorkflowContext,
+  node: WorkflowNode,
+  envelope: NodeExecutionEnvelope,
+  validateOutput = false,
+): NodeExecutionEnvelope {
+  if (envelope.status !== "success") return envelope;
+  if ((validateOutput || node.writeState) && node.outputSchema) {
+    const validation = validateJsonSchema(node.outputSchema, envelope.output);
+    if (!validation.valid)
+      return failureEnvelope(
+        "OUTPUT_VALIDATION_FAILED",
+        `Output validation failed for node '${node.id}'`,
+        validation.details,
+      );
+  }
+  try {
+    publishWorkflowState(context, node, envelope.output);
+    return envelope;
+  } catch (error) {
+    return failureEnvelopeFromError(error);
+  }
 }
 
 async function executeNode(
@@ -419,6 +450,7 @@ export async function invokeWorkflow(
       workflowName: name,
       workflow: callerWorkflow,
       context: callerContext,
+      state: snapshotWorkflowState(callerContext),
       nodeId: callerNodeId,
       permissions: [...(options.permissions ?? [])],
       authorization: options.authorization,
@@ -526,6 +558,8 @@ export async function runExplicitAgentWorkflow(
         nodes: context.nodes,
         previous,
         context,
+        readState: (field, name) =>
+          readWorkflowState(context, node.id, field, name),
       });
     } catch (error) {
       const env = failureEnvelopeFromError(
@@ -543,7 +577,7 @@ export async function runExplicitAgentWorkflow(
         context,
       );
     }
-    const envelope = await executeNode(
+    const executed = await executeNode(
       node,
       input,
       models,
@@ -553,6 +587,7 @@ export async function runExplicitAgentWorkflow(
       registry,
       context,
     );
+    const envelope = completeNodeOutput(context, node, executed);
     envelopes[node.id] = envelope;
     context.history.push({
       sequence: context.history.length,
@@ -623,6 +658,7 @@ export async function runBuiltInWorkflow(
   const workflowContext =
     options.context ??
     (await createWorkflowContext(workflow, flowInput, toolsetCatalog, options));
+  if (!options.resumeFrom) initializeWorkflowState(workflow, workflowContext);
   for (const node of workflow.nodes) {
     // Validate every node and its external dependencies before executing any
     // node, preventing partially completed runs caused by static configuration.
@@ -766,6 +802,8 @@ export async function runBuiltInWorkflow(
         nodes: completedNodes,
         previous: previousNode ? { output: previousNode.output } : null,
         context: workflowContext,
+        readState: (field, name) =>
+          readWorkflowState(workflowContext, node.id, field, name),
       });
     } catch (error) {
       const envelope = failureEnvelopeFromError(
@@ -802,7 +840,7 @@ export async function runBuiltInWorkflow(
       }
     }
 
-    let envelope = await executeNode(
+    const executed = await executeNode(
       node,
       evaluatedInput,
       modelCatalog,
@@ -812,16 +850,7 @@ export async function runBuiltInWorkflow(
       nodeRegistry,
       workflowContext,
     );
-    if (envelope.status === "success" && node.outputSchema) {
-      const validation = validateJsonSchema(node.outputSchema, envelope.output);
-      if (!validation.valid) {
-        envelope = failureEnvelope(
-          "OUTPUT_VALIDATION_FAILED",
-          `Output validation failed for node '${node.id}'`,
-          validation.details,
-        );
-      }
-    }
+    const envelope = completeNodeOutput(workflowContext, node, executed, true);
 
     envelopes[node.id] = envelope;
     await options.onNodeEnd?.(node.id, envelope);
