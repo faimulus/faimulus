@@ -68,6 +68,7 @@ export { resolveRunPermissions } from "./permissions/run-permissions";
 export type {
   NodeExecutionEnvelope,
   WorkflowDocument,
+  WorkflowResource,
   WorkflowRunResult,
   WorkflowStateField,
   InteractionRequestSettings,

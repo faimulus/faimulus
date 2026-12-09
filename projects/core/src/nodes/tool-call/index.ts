@@ -8,6 +8,7 @@ import type {
 import type { NodeTypeDefinition } from "../registry";
 import { commonNodeSchema, failure, failureFromError } from "../common";
 import { snapshotWorkflowState } from "../../runners/built-in/state";
+import { snapshotResourceCache } from "../../runners/built-in/resources";
 import {
   ToolsetInvocationError,
   ToolsetSuspensionError,
@@ -138,6 +139,7 @@ export const toolCallNodeDefinition: NodeTypeDefinition<ToolCallNodeDef> = {
         workflow: runtime.workflow,
         context,
         state: snapshotWorkflowState(context),
+        resourceValues: snapshotResourceCache(context),
         nodeId: node.id,
         request,
         pendingToolCall: question.toolCall,

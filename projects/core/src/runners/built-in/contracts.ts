@@ -40,6 +40,7 @@ export interface WorkflowCheckpoint {
   workflow: WorkflowDocument;
   context: WorkflowContext;
   state?: Record<string, unknown>;
+  resourceValues?: Record<string, string>;
   nodeId: string;
   request: InteractionRequest;
   pendingToolCall?: {
@@ -60,6 +61,7 @@ export interface WorkflowParentFrame {
   workflow: WorkflowDocument;
   context: WorkflowContext;
   state?: Record<string, unknown>;
+  resourceValues?: Record<string, string>;
   nodeId: string;
   permissions?: WorkflowCapability[];
   authorization?: LaunchAuthorization;

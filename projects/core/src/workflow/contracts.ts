@@ -1,8 +1,25 @@
 /** One statically assigned or dynamically evaluated node input field. */
-export type NodeInputField =
-  | { expr: string; value?: never; fromState?: never }
-  | { value: unknown; expr?: never; fromState?: never }
-  | { fromState: string; expr?: never; value?: never };
+type InputSources = {
+  expr: string;
+  value: unknown;
+  fromState: string;
+  fromInput: string | true;
+  fromPrevious: string | true;
+  fromResource: string;
+};
+
+export type NodeInputField = {
+  [Source in keyof InputSources]: Pick<InputSources, Source> &
+    Partial<Record<Exclude<keyof InputSources, Source>, never>>;
+}[keyof InputSources];
+
+export interface WorkflowResource {
+  type: "memory-file-read";
+  input: Record<
+    string,
+    Extract<NodeInputField, { value: unknown } | { fromInput: string | true }>
+  >;
+}
 
 /** Name-keyed inputs resolved immediately before a node executes. */
 export type NodeInput = Record<string, NodeInputField>;
@@ -129,6 +146,7 @@ export interface WorkflowDocument {
   nodes: WorkflowNode[];
   connections: WorkflowConnection[];
   state?: Record<string, WorkflowStateField>;
+  resources?: Record<string, WorkflowResource>;
   metadata?: Record<string, unknown>;
 }
 

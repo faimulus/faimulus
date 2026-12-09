@@ -31,10 +31,19 @@ import {
   snapshotWorkflowState,
 } from "./state";
 import {
+  initializeResourceCache,
+  readCachedResource,
+  snapshotResourceCache,
+} from "./resources";
+import {
   evaluateToolPermission,
   visibleWorkflowCapabilities,
 } from "../../permissions/evaluator";
-import { describeError, type FaimulusErrorCategory } from "../../errors";
+import {
+  describeError,
+  FaimulusError,
+  type FaimulusErrorCategory,
+} from "../../errors";
 
 /** Exposes catalogued workflows through the same discovery shape as tools. */
 export class WorkflowToolset implements Toolset {
@@ -311,6 +320,50 @@ async function executeNode(
   );
 }
 
+function createResourceReader(
+  workflow: WorkflowDocument,
+  context: WorkflowContext,
+  options: RunWorkflowOptions,
+  registry: NodeRegistry,
+  models: AiModelCatalog,
+  toolsets: ToolsetCatalog,
+): NonNullable<NodeInputContext["readResource"]> {
+  return (id) =>
+    readCachedResource(context, id, async () => {
+      if (!workflow.resources || !Object.hasOwn(workflow.resources, id))
+        throw new Error(`Unknown workflow resource '${id}'`);
+      const node = { ...workflow.resources[id]!, id };
+      const { input } = await resolveNodeInput(node.input, {
+        flow: { input: context.input },
+        nodes: {},
+        previous: null,
+        readState: () => {
+          throw new Error("Resources cannot read workflow state");
+        },
+      });
+      const envelope = await executeNode(
+        node,
+        input,
+        models,
+        toolsets,
+        workflow,
+        options,
+        registry,
+        context,
+      );
+      if (envelope.status === "success" && typeof envelope.output === "string")
+        return envelope.output;
+      if (envelope.status === "failure")
+        throw new FaimulusError(
+          envelope.error.code ?? "WORKFLOW_RESOURCE_READ_FAILED",
+          envelope.error.message,
+          envelope.error.category ?? "unprocessable",
+          { details: { resourceId: id } },
+        );
+      throw new Error(`Workflow resource '${id}' did not return text`);
+    });
+}
+
 /** Builds the terminal workflow result and its execution metadata. */
 export function buildResult(
   status: "success" | "failure" | "suspended",
@@ -451,6 +504,7 @@ export async function invokeWorkflow(
       workflow: callerWorkflow,
       context: callerContext,
       state: snapshotWorkflowState(callerContext),
+      resourceValues: snapshotResourceCache(callerContext),
       nodeId: callerNodeId,
       permissions: [...(options.permissions ?? [])],
       authorization: options.authorization,
@@ -539,13 +593,21 @@ export async function runExplicitAgentWorkflow(
   warnings: ReturnType<typeof validateWorkflow>,
   context: WorkflowContext,
   startNodeId = workflow.start,
+  previous: NodeInputContext["previous"] = null,
 ): Promise<WorkflowRunResult> {
   // Sequential-mode nodes form an explicit routed chain. Unlike the general
   // graph scheduler, exactly one matching outgoing edge advances execution.
   const started = Date.now();
   const byId = new Map(workflow.nodes.map((node) => [node.id, node]));
   let current = startNodeId;
-  let previous: { output: unknown } | null = null;
+  const readResource = createResourceReader(
+    workflow,
+    context,
+    options,
+    registry,
+    models,
+    mcp,
+  );
   const envelopes: Record<string, NodeExecutionEnvelope> = {};
   while (true) {
     const node = byId.get(current)!;
@@ -553,14 +615,15 @@ export async function runExplicitAgentWorkflow(
     await options.onNodeStart?.(node.id);
     let input: Record<string, unknown>;
     try {
-      input = resolveNodeInput(node.input, {
+      ({ input } = await resolveNodeInput(node.input, {
         flow: { input: flowInput },
         nodes: context.nodes,
         previous,
+        readResource,
         context,
         readState: (field, name) =>
           readWorkflowState(context, node.id, field, name),
-      });
+      }));
     } catch (error) {
       const env = failureEnvelopeFromError(
         error,
@@ -658,7 +721,10 @@ export async function runBuiltInWorkflow(
   const workflowContext =
     options.context ??
     (await createWorkflowContext(workflow, flowInput, toolsetCatalog, options));
-  if (!options.resumeFrom) initializeWorkflowState(workflow, workflowContext);
+  if (!options.resumeFrom) {
+    initializeWorkflowState(workflow, workflowContext);
+    initializeResourceCache(workflowContext);
+  }
   for (const node of workflow.nodes) {
     // Validate every node and its external dependencies before executing any
     // node, preventing partially completed runs caused by static configuration.
@@ -688,6 +754,14 @@ export async function runBuiltInWorkflow(
   }
 
   const incoming = new Map<string, WorkflowConnection[]>();
+  const readResource = createResourceReader(
+    workflow,
+    workflowContext,
+    options,
+    nodeRegistry,
+    modelCatalog,
+    toolsetCatalog,
+  );
   const outgoing = new Map<string, WorkflowConnection[]>();
   for (const connection of workflow.connections) {
     incoming.set(connection.to, [
@@ -797,14 +871,15 @@ export async function runBuiltInWorkflow(
         activeIncoming.length === 1
           ? completedNodes[activeIncoming[0].from]
           : undefined;
-      evaluatedInput = resolveNodeInput(node.input, {
+      ({ input: evaluatedInput } = await resolveNodeInput(node.input, {
         flow: { input: flowInput },
         nodes: completedNodes,
         previous: previousNode ? { output: previousNode.output } : null,
+        readResource,
         context: workflowContext,
         readState: (field, name) =>
           readWorkflowState(workflowContext, node.id, field, name),
-      });
+      }));
     } catch (error) {
       const envelope = failureEnvelopeFromError(
         error,

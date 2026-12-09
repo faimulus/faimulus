@@ -33,6 +33,7 @@ import {
 } from "./run-workflow";
 import { requiresRoutedTraversal } from "./execution-mode";
 import { initializeWorkflowState } from "./state";
+import { initializeResourceCache } from "./resources";
 
 /**
  * Consumes a suspended continuation and supplies its interaction response.
@@ -64,6 +65,7 @@ export async function resumeWorkflow(
     );
   const { workflow, context, nodeId } = checkpoint;
   initializeWorkflowState(workflow, context, checkpoint.state);
+  initializeResourceCache(context, checkpoint.resourceValues);
   const parents = checkpoint.parents ?? [];
   const registry = options.nodeRegistry ?? createBuiltInNodeRegistry();
   const models = options.modelCatalog ?? new AiModelCatalog();
@@ -296,6 +298,7 @@ async function continueWorkflow(
     validateWorkflow(workflow, registry),
     context,
     next.to,
+    envelope,
   );
 }
 
@@ -364,6 +367,7 @@ async function unwindWorkflowResult(
       }
     }
     initializeWorkflowState(frame.workflow, frame.context, frame.state);
+    initializeResourceCache(frame.context, frame.resourceValues);
     const envelope = completeNodeOutput(
       frame.context,
       frame.workflow.nodes.find((node) => node.id === frame.nodeId)!,

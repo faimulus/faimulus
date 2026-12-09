@@ -17,6 +17,16 @@ input:
 `fromState` is a [declared state](./state-and-interaction#declared-workflow-state)
 binding. It is an alternative to `value` and `expr`, not a JavaScript expression.
 
+- `fromInput: question` reads a field of this workflow invocation's original input.
+  For a child workflow, that means the arguments passed by its caller.
+- `fromPrevious: text` reads a field from the output of the single active
+  predecessor. It fails when no predecessor has run (such as at workflow entry)
+  or when multiple incoming branches are active. At a join, reference a
+  specific node by ID or read declared state.
+- Both accept `true` for the whole input or output. A string selects one own
+  field, not a path or expression. A missing field is an error; `null` is a value.
+- `fromResource: voice` reads a named [lazy resource](#lazy-resources).
+
 Expressions can read these bindings:
 
 - `flow.input` contains the workflow input.
@@ -25,6 +35,47 @@ Expressions can read these bindings:
 - `context` is the complete workflow context, including `input`, `store`, `tools`, `nodes`, `history`, and `loops`.
 
 They run as trusted JavaScript expressions in the host process. Treat workflow authors as code authors.
+
+## Lazy resources
+
+Declare resources at the workflow's top level, separately from `nodes` and
+`connections`. For example, configure a file memory named `voice-file` pointing
+at `VOICE.md`, then use it to shape the final reply:
+
+```yaml
+resources:
+  voice:
+    type: memory-file-read
+    input:
+      memory: { value: voice-file }
+start: draft
+nodes:
+  - id: draft
+    type: map
+    input:
+      question: { fromInput: question }
+    mapping:
+      template:
+        text: { $expr: input.question }
+  - id: reply
+    type: llm-prompt
+    input:
+      draft: { fromPrevious: text }
+      style: { fromResource: voice }
+    prompt:
+      template: |
+        Write the final reply using the draft input.
+        Follow the style instructions in the style input.
+connections:
+  - { from: draft, to: reply }
+```
+
+Resources currently support only `memory-file-read`. Their arguments can
+use `value` or `fromInput`. The first consumer loads the resource; concurrent
+consumers share that read. Successful text is cached per workflow invocation,
+including across suspension. A child invocation has its own cache. After
+resuming, already loaded resources retain their saved contents; a resource
+that has not yet been used is read from memory when first needed.
 
 ## Scheduling
 

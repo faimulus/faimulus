@@ -5,12 +5,26 @@ import type {
 } from "../workflow/contracts";
 import { describeError } from "../errors";
 
-/** Accepts an expression, a literal value, or a declared state field. */
+const inputSelectorSchema = z.union([z.literal(true), z.string().min(1)]);
+const literalInputSchema = z.object({ value: z.unknown() }).strict();
+const fromInputSchema = z.object({ fromInput: inputSelectorSchema }).strict();
+
+/** Maps one node input to a literal, expression, or workflow data source. */
 export const nodeInputFieldSchema = z.union([
   z.object({ expr: z.string().trim().min(1) }).strict(),
-  z.object({ value: z.unknown() }).strict(),
+  literalInputSchema,
   z.object({ fromState: z.string().min(1) }).strict(),
+  fromInputSchema,
+  z.object({ fromPrevious: inputSelectorSchema }).strict(),
+  z.object({ fromResource: z.string().min(1) }).strict(),
 ]);
+
+export const workflowResourceSchema = z
+  .object({
+    type: z.literal("memory-file-read"),
+    input: z.record(z.string(), z.union([literalInputSchema, fromInputSchema])),
+  })
+  .strict();
 
 /**
  * Schema fields shared by every workflow node. Concrete node modules extend

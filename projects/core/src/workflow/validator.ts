@@ -7,6 +7,7 @@ import type { NodeRegistry } from "../nodes/registry";
 import { createBuiltInNodeRegistry } from "../nodes";
 import { FaimulusError } from "../errors";
 import { validateWorkflowState } from "./state";
+import { workflowResourceSchema } from "../nodes/common";
 
 function definitionFor(registry: NodeRegistry, type: string) {
   return registry.values().find((definition) => definition.type === type);
@@ -134,6 +135,20 @@ export function validateWorkflow(
   const nodeIds = new Set<string>();
   const duplicateIds = new Set<string>();
 
+  for (const [id, resource] of Object.entries(workflow.resources ?? {})) {
+    const parsed = workflowResourceSchema.safeParse(resource);
+    if (!id.trim() || !parsed.success) {
+      issues.push(
+        `Invalid resource '${id}': expected memory-file-read with literal or fromInput arguments`,
+      );
+      continue;
+    }
+    if (!Object.hasOwn(resource.input, "memory"))
+      issues.push(`Resource '${id}' must declare input.memory`);
+    if (!definitionFor(registry, resource.type))
+      issues.push(`Resource '${id}' uses unregistered type '${resource.type}'`);
+  }
+
   requireNonEmpty(
     workflow.start,
     "Workflow start must be a non-empty node id",
@@ -141,6 +156,15 @@ export function validateWorkflow(
   );
 
   for (const node of workflow.nodes ?? []) {
+    for (const field of Object.values(node.input ?? {})) {
+      if (
+        field.fromResource !== undefined &&
+        !Object.hasOwn(workflow.resources ?? {}, field.fromResource)
+      )
+        issues.push(
+          `Node '${node.id}' references unknown resource '${field.fromResource}'`,
+        );
+    }
     requireNonEmpty(node.id, "Every node must have a non-empty id", issues);
     if (nodeIds.has(node.id)) {
       duplicateIds.add(node.id);

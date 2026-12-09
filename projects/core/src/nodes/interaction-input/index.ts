@@ -9,6 +9,7 @@ import type { NodeTypeDefinition } from "../registry";
 import { commonNodeSchema, failure } from "../common";
 import { validateInteractionResponse } from "../../workflow/interaction-response";
 import { snapshotWorkflowState } from "../../runners/built-in/state";
+import { snapshotResourceCache } from "../../runners/built-in/resources";
 
 /** Requests one or more answers from a caller-selected responder. */
 export interface InteractionInputNodeDef extends WorkflowNodeBase {
@@ -49,6 +50,7 @@ export const interactionInputNodeDefinition: NodeTypeDefinition<InteractionInput
           workflow: runtime.workflow,
           context,
           state: snapshotWorkflowState(context),
+          resourceValues: snapshotResourceCache(context),
           nodeId: node.id,
           request,
           parents: runtime.options.checkpointParents,
