@@ -27,7 +27,12 @@ nodes:
 connections: []
 `;
 
-async function writeWorkflow(root: string, id: string, extra: string) {
+async function writeWorkflow(
+  root: string,
+  id: string,
+  extra: string,
+  source = flow,
+) {
   const directory = path.join(root, "workflows", id);
   await fs.mkdir(directory, { recursive: true });
   await fs.writeFile(
@@ -35,7 +40,7 @@ async function writeWorkflow(root: string, id: string, extra: string) {
     `schemaVersion: 1\nid: ${id}\nname: ${id}\ndescription: Catalog test\nflow: flow.yaml\n${extra}`,
     "utf8",
   );
-  await fs.writeFile(path.join(directory, "flow.yaml"), flow, "utf8");
+  await fs.writeFile(path.join(directory, "flow.yaml"), source, "utf8");
 }
 
 async function workspace(): Promise<string> {
@@ -82,6 +87,18 @@ async function workspace(): Promise<string> {
         type: text
         required: false
 `,
+    flow.replace(
+      "    script:",
+      "    input:\n      style: { fromResource: voice }\n    script:",
+    ) +
+      `
+resources:
+  voice:
+    type: memory-file-read
+    input:
+      memory: { fromInput: topic }
+      missingMessage: { value: private fallback }
+`,
   );
   return root;
 }
@@ -112,6 +129,15 @@ describe("workflow catalog routes", () => {
     });
     expect(graph.statusCode).toBe(200);
     expect(graph.json().nodes).toHaveLength(1);
+    expect(graph.json().nodes[0].config.input.style).toEqual({
+      fromResource: "voice",
+    });
+    expect(graph.json().resources).toEqual({
+      voice: {
+        type: "memory-file-read",
+        input: { memory: { fromInput: "topic" } },
+      },
+    });
     expect(graph.json().request.inputFields[0].name).toBe("topic");
     expect(
       (

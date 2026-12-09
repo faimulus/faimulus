@@ -47,6 +47,7 @@ export interface WorkflowGraphDescriptor {
     }>;
   };
   startNodeId: string;
+  resources?: WorkflowDocument["resources"];
   nodes: Array<{
     id: string;
     label: string;
@@ -244,6 +245,23 @@ export function workflowGraphDescriptor(
       inputFields,
     },
     startNodeId: workflow.start,
+    ...(workflow.resources
+      ? {
+          resources: Object.fromEntries(
+            Object.entries(workflow.resources).map(([id, resource]) => {
+              const memory = resource.input["memory"];
+              // The graph shows the source, not other arguments or loaded contents.
+              const input: typeof resource.input = {};
+              if (
+                memory?.fromInput !== undefined ||
+                typeof memory?.value === "string"
+              )
+                input["memory"] = memory;
+              return [id, { type: resource.type, input }];
+            }),
+          ),
+        }
+      : {}),
     nodes: workflow.nodes.map((node) => {
       const content = nodeContent(node);
       const { reads, writes } = workflowNodeStateAccess(node);
