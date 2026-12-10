@@ -324,6 +324,74 @@ tool:
           ).statusCode,
         ).toBe(201);
       }
+      const assignments =
+        "/api/channels/host/instances/support/shared-permission-sets";
+      const assignment = `${assignments}/${set.id}`;
+      const approvals = `${assignment}/approvals`;
+      const selection = { approvedItemIds: [read.id] };
+      expect((await request("GET", assignments)).json()).toEqual([]);
+      expect(
+        (await request("GET", assignments, undefined, webhook)).statusCode,
+      ).toBe(401);
+      expect(
+        (await request("POST", assignment, selection, webhook)).statusCode,
+      ).toBe(401);
+      expect(
+        (
+          await request(
+            "POST",
+            assignment.replace("/support/", "/missing/"),
+            selection,
+          )
+        ).statusCode,
+      ).toBe(404);
+      expect((await request("PUT", approvals, selection)).statusCode).toBe(404);
+      expect(
+        (await request("POST", assignment, { approvedItemIds: ["unknown"] }))
+          .statusCode,
+      ).toBe(400);
+      expect((await request("GET", assignments)).json()).toEqual([]);
+      expect((await request("POST", assignment, selection)).statusCode).toBe(
+        201,
+      );
+      expect((await request("POST", assignment, selection)).statusCode).toBe(
+        409,
+      );
+      expect(
+        (await request("PUT", approvals, { approvedItemIds: [] }, webhook))
+          .statusCode,
+      ).toBe(401);
+      expect(
+        (await request("DELETE", assignment, undefined, webhook)).statusCode,
+      ).toBe(401);
+      const listing = (await request("GET", assignments)).json();
+      expect(listing).toMatchObject([
+        {
+          ...set,
+          items: [
+            { ...read, approved: true },
+            { tool: "workflow/lookup", approved: false },
+          ],
+        },
+      ]);
+      expect(
+        (
+          await request("GET", assignments.replace("/support/", "/sales/"))
+        ).json(),
+      ).toEqual([]);
+      expect(
+        (await request("PUT", approvals, { approvedItemIds: ["unknown"] }))
+          .statusCode,
+      ).toBe(400);
+      expect((await request("GET", assignments)).json()).toEqual(listing);
+      expect(
+        (await request("PUT", approvals, { approvedItemIds: [] })).json(),
+      ).toMatchObject({
+        items: [{ ...read, approved: false }, { approved: false }],
+      });
+      expect((await request("DELETE", assignment)).statusCode).toBe(204);
+      expect((await request("GET", assignments)).json()).toEqual([]);
+
       const profile = (instanceId: string, workflowId = "echo") =>
         `/api/channels/host/instances/${instanceId}/workflows/${workflowId}/permission-profile`;
       const support = profile("support");

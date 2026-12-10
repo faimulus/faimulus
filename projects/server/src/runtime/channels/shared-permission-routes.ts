@@ -56,6 +56,61 @@ export function registerSharedPermissionRoutes(
       return reply.status(204).send();
     },
   );
+  const assignments =
+    "/api/channels/host/instances/:instanceId/shared-permission-sets";
+  const assignment = `${assignments}/:setId`;
+  type AssignmentParams = { instanceId: string; setId: string };
+  type Selection = { approvedItemIds: string[] };
+  const selectionBody = {
+    type: "object",
+    required: ["approvedItemIds"],
+    properties: {
+      approvedItemIds: {
+        type: "array",
+        items: { type: "string", minLength: 1 },
+      },
+    },
+  };
+  app.get<{ Params: { instanceId: string } }>(
+    assignments,
+    { onRequest },
+    async ({ params }) => client.channelSharedPermissionSets(params.instanceId),
+  );
+  app.post<{ Params: AssignmentParams; Body: Selection }>(
+    assignment,
+    { onRequest, schema: { body: selectionBody } },
+    async ({ params, body }, reply) =>
+      reply
+        .status(201)
+        .send(
+          sets.setInstanceSelection(
+            params.instanceId,
+            params.setId,
+            body.approvedItemIds,
+            "attach",
+          ),
+        ),
+  );
+  app.put<{ Params: AssignmentParams; Body: Selection }>(
+    `${assignment}/approvals`,
+    { onRequest, schema: { body: selectionBody } },
+    async ({ params, body }) =>
+      sets.setInstanceSelection(
+        params.instanceId,
+        params.setId,
+        body.approvedItemIds,
+        "update",
+      ),
+  );
+  app.delete<{ Params: AssignmentParams }>(
+    assignment,
+    { onRequest },
+    async ({ params }, reply) => {
+      client.detachChannelSharedPermissionSet(params.instanceId, params.setId);
+      return reply.status(204).send();
+    },
+  );
+
   const attachment = `${base}/:setId/workflows/:workflowId`;
   app.put<{ Params: { setId: string; workflowId: string } }>(
     attachment,

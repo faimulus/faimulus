@@ -253,7 +253,17 @@ describe("complete core application runtime", () => {
 
       const set = migrated.sharedPermissions.create("Calendar");
       migrated.sharedPermissions.attach(set.id, "echo");
-      migrated.sharedPermissions.addItem(set.id, "calendar/read");
+      const directItem = migrated.sharedPermissions.addItem(
+        set.id,
+        "calendar/read",
+      );
+      expect(migrated.sharedPermissions.forInstance("support")).toEqual([]);
+      migrated.sharedPermissions.setInstanceSelection(
+        "support",
+        set.id,
+        [directItem.id],
+        "attach",
+      );
       const {
         sharedPermissions: [item],
       } = migrated.permissionSelections("support", "echo");
@@ -267,6 +277,9 @@ describe("complete core application runtime", () => {
           sharedPermissionIds: [item.id],
           sharedPermissions: [item],
         });
+        expect(
+          reopened.sharedPermissions.approvedForInstance("support"),
+        ).toEqual([directItem]);
         reopened.deleteInstance("support");
         reopened.createInstance({
           id: "support",
@@ -276,6 +289,10 @@ describe("complete core application runtime", () => {
         });
         expect(
           reopened.permissionSelections("support", "echo").sharedPermissionIds,
+        ).toEqual([]);
+        expect(reopened.sharedPermissions.forInstance("support")).toEqual([]);
+        expect(
+          reopened.sharedPermissions.approvedForInstance("support"),
         ).toEqual([]);
       } finally {
         reopened.close();
@@ -396,7 +413,7 @@ toolsets:
           "test",
           {
             listTools: async () =>
-              ["read", "denied", "scoped"].map((name) => ({ name })),
+              ["read", "denied", "scoped", "late"].map((name) => ({ name })),
             callTool,
           },
         ],
@@ -517,6 +534,133 @@ toolsets:
       client.setPermissionProfile("support", "echo", [], ids);
       client.sharedPermissionSets.detach(set.id, "echo");
       await failed((await submit("detached")).runId, "TOOL_NOT_DECLARED", []);
+      const sets = client.sharedPermissionSets;
+      const readItem = sets
+        .list()
+        .find(({ id }) => id === set.id)!
+        .items.find(({ tool }) => tool === "test/read")!;
+      const supportContext = driverContext;
+      await app.channelRuntime!.create({
+        id: "sales",
+        type: "test",
+        enabled: true,
+        config: {},
+      });
+      const salesContext = driverContext;
+      driverContext = supportContext;
+      sets.setInstanceSelection("support", set.id, [readItem.id], "attach");
+      const salesRun = await salesContext.submitMessage({
+        messageId: "sales-direct",
+        workflowId: "echo",
+        input: { tool: "test/read", arguments: {} },
+      });
+      await failed(salesRun.runId, "TOOL_NOT_DECLARED", [
+        "test/scoped",
+        "wild/read",
+      ]);
+      const nonChannel = await app.workflows.run("echo", {
+        tool: "test/read",
+        arguments: {},
+      });
+      expect(nonChannel.finalEnvelope).toMatchObject({
+        status: "failure",
+        error: { code: "TOOL_NOT_DECLARED" },
+      });
+
+      const addedPath = path.join(root, "workflows", "added");
+      await fs.cp(path.dirname(manifestPath), addedPath, { recursive: true });
+      const addedManifest = path.join(addedPath, "manifest.yaml");
+      await fs.writeFile(
+        addedManifest,
+        (await fs.readFile(addedManifest, "utf8")).replace(
+          "id: echo",
+          "id: added",
+        ),
+      );
+      await app.workflows.reload();
+      const added = await supportContext.submitMessage({
+        messageId: "added-direct",
+        workflowId: "added",
+        input: { tool: "test/read", arguments: {} },
+      });
+      await approvalFor(added.runId);
+      expect(sets.list().find(({ id }) => id === set.id)!.attachments).toEqual(
+        [],
+      );
+
+      const late = await client.addSharedPermissionItem(set.id, "test/late");
+      await failed(
+        (await submit("late-unapproved", late.tool)).runId,
+        "TOOL_NOT_DECLARED",
+        ["test/read"],
+      );
+      const blocked = sets
+        .list()
+        .find(({ id }) => id === set.id)!
+        .items.filter(({ tool }) =>
+          ["test/denied", "test/scoped", "wild/read"].includes(tool),
+        );
+      sets.setInstanceSelection(
+        "support",
+        set.id,
+        [readItem.id, late.id, ...blocked.map(({ id }) => id)],
+        "update",
+      );
+      await failed(
+        (await submit("direct-host-denial", "test/denied")).runId,
+        "TOOL_DENIED",
+        ["test/read", "test/late"],
+      );
+      await failed(
+        (await submit("direct-profile-denial", "test/scoped")).runId,
+        "TOOL_NOT_DECLARED",
+        ["test/read", "test/late"],
+      );
+      await approvalFor((await submit("late-approved", late.tool)).runId);
+      sets.setInstanceSelection("support", set.id, [readItem.id], "update");
+
+      const pending = await approvalFor((await submit("direct")).runId);
+      sets.deleteItem(set.id, readItem.id);
+      const replacement = await client.addSharedPermissionItem(
+        set.id,
+        "test/read",
+      );
+      expect(replacement.id).not.toBe(readItem.id);
+      await failed(
+        (await submit("not-reapproved")).runId,
+        "TOOL_NOT_DECLARED",
+        [],
+      );
+      await expect(
+        supportContext.resolveInteractionRequest(pending.requestId, true),
+      ).resolves.toMatchObject({ status: "failure" });
+      expect(callTool).toHaveBeenCalledTimes(1);
+
+      sets.setInstanceSelection("support", set.id, [replacement.id], "update");
+      const alternative = sets.create("Alternative");
+      const duplicate = await client.addSharedPermissionItem(
+        alternative.id,
+        "test/read",
+      );
+      sets.setInstanceSelection(
+        "support",
+        alternative.id,
+        [duplicate.id],
+        "attach",
+      );
+      const duplicateRun = await submit("duplicate");
+      await approvalFor(duplicateRun.runId);
+      expect(await app.stores.runs.find(duplicateRun.runId)).toMatchObject({
+        result: { nodes: { inspect: { output: ["test/read"] } } },
+      });
+      sets.detachFromInstance("support", set.id);
+      await approvalFor((await submit("alternative")).runId);
+      sets.delete(alternative.id);
+      await failed(
+        (await submit("no-alternative")).runId,
+        "TOOL_NOT_DECLARED",
+        [],
+      );
     } finally {
       await app.close();
     }

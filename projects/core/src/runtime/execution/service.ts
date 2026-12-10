@@ -638,7 +638,12 @@ export class WorkflowExecutionService {
     input: unknown,
     options: Pick<
       RunWorkflowOptions,
-      "beforeNode" | "onNodeStart" | "onNodeEnd" | "sequential" | "signal"
+      | "beforeNode"
+      | "onNodeStart"
+      | "onNodeEnd"
+      | "sequential"
+      | "signal"
+      | "filterPermissions"
     > = {},
     context: ExecutionToolsetCatalogContext = {},
   ) {

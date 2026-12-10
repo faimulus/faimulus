@@ -90,7 +90,7 @@ export const aiRouterNodeDefinition: NodeTypeDefinition<AiRouterNodeDef> = {
           toolsets: toolsetBindings(
             node,
             runtime!.toolsetCatalog,
-            context.tools,
+            runtime!.visibleTools?.(context.tools) ?? context.tools,
             runtime!.callTool,
           ),
           onUsage: (reported) => (usage = reported),

@@ -370,6 +370,10 @@ export async function createFaimulusApplication(
       parseChannelIntegrations(environment["CHANNEL_INTEGRATIONS"]),
     );
   const asyncRuns = new AsyncRunService({
+    approvedChannelItems: channels
+      ? (instanceId) =>
+          channels.sharedPermissions.approvedForInstance(instanceId)
+      : undefined,
     store: runs,
     eventHub: runEvents,
     execution,

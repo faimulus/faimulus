@@ -110,6 +110,9 @@ export interface RunWorkflowOptions {
   checkpointParents?: WorkflowParentFrame[];
   nestingDepth?: number;
   permissions?: readonly WorkflowCapability[];
+  filterPermissions?: (
+    permissions: readonly WorkflowCapability[],
+  ) => readonly WorkflowCapability[];
   toolPolicies?: ReadonlyMap<string, ToolPolicy>;
   authorization?: LaunchAuthorization;
   consentAvailable?: boolean;
