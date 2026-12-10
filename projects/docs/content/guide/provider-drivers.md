@@ -98,6 +98,6 @@ models:
 
 ## Startup and verification
 
-1. Restart the server so startup discovery recompiles and loads the driver.
+1. Call `POST /api/workspace/reload` with the application API key, or start the server if it is not running.
 2. Verify model roles resolve through this provider by running a workflow that uses `model.role`.
-3. Check startup logs for discovery and registration messages if loading fails.
+3. If loading fails, check the reload response or startup logs for the failing stage.

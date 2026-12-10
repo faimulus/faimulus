@@ -67,7 +67,7 @@ describe("workspace driver dependencies", () => {
     ).resolves.toBeUndefined();
   });
 
-  it("creates a new cache when a driver package changes", async () => {
+  it("creates a new cache without evicting dependency versions still in use", async () => {
     const root = await fixture();
     const packagePath = await dependencyWorkspace(root, "1.0.0");
     const install = vi.fn(async (directory: string) => {
@@ -91,7 +91,7 @@ describe("workspace driver dependencies", () => {
 
     expect(second).not.toBe(first);
     expect(install).toHaveBeenCalledTimes(2);
-    await expect(fs.access(first!)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.access(first!)).resolves.toBeUndefined();
   });
 
   it("removes an incomplete cache when installation fails", async () => {

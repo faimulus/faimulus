@@ -130,7 +130,7 @@ export interface FaimulusApplication {
     configuration: WorkspaceConfigurationStore;
   };
   workspace: {
-    /** Reloads workspace workflows and configuration using the installed drivers. */
+    /** Reloads workspace workflows, configuration, and provider/memory drivers. */
     reload(): Promise<readonly DiscoveredWorkflow[]>;
   };
   workflows: {

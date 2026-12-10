@@ -6,6 +6,57 @@ import { AiProviderRegistry, MemoryDriverRegistry } from "@faimulus/core";
 import { expect, it } from "vitest";
 import { buildApp } from "./test-app";
 
+it("refreshes the driver catalogs only after an authenticated workspace reload", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "faimulus-driver-api-"));
+  try {
+    const app = await buildApp({
+      workspaceRoot: root,
+      applicationApiKey: "reload-test-key",
+      runDataDir: root,
+    });
+    try {
+      const directory = path.join(root, "drivers", "memory", "fixture");
+      await fs.mkdir(directory, { recursive: true });
+      await Promise.all([
+        fs.writeFile(
+          path.join(directory, "manifest.yaml"),
+          "apiVersion: 1\nkind: memory\ntype: fixture\nentrypoint: index.ts\n",
+        ),
+        fs.writeFile(
+          path.join(directory, "index.ts"),
+          `
+export default {
+  type: "fixture", displayName: "Fixture", kind: "file",
+  supportedScopes: ["named"], configSchema: true,
+  async createMemory() {
+    return { kind: "file", readonly: true, async read() { return "fixture"; }, async write() {} };
+  },
+};
+`,
+        ),
+      ]);
+      const list = async () => (await app.inject("/api/memory/drivers")).json();
+      const reload = (url: string) =>
+        app.inject({
+          method: "POST",
+          url,
+          headers: { authorization: "Bearer reload-test-key" },
+        });
+      expect((await reload("/api/workflows/reload")).statusCode).toBe(200);
+      expect(await list()).toEqual([]);
+      expect((await reload("/api/workspace/reload")).statusCode).toBe(200);
+      expect(await list()).toMatchObject([{ type: "fixture" }]);
+      await fs.rename(directory, path.join(root, "removed"));
+      expect((await reload("/api/workspace/reload")).statusCode).toBe(200);
+      expect(await list()).toEqual([]);
+    } finally {
+      await app.close();
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}, 20_000);
+
 it("publishes only validated workspace generations and activates the first credential toolsets", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "faimulus-reload-"));
   const workflow = path.join(root, "workflows", "echo");

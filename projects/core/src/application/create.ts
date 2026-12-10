@@ -12,6 +12,8 @@ import {
 import {
   discoverWorkspaceDriverClaims,
   loadWorkspaceDrivers,
+  WorkspaceDriverCache,
+  type LoadWorkspaceDriversOptions,
   type LoadedWorkspaceDrivers,
   type WorkspaceDriverIssue,
 } from "../drivers/workspace-drivers";
@@ -116,14 +118,39 @@ export async function createFaimulusApplication(
   options: CreateFaimulusApplicationOptions = {},
 ): Promise<FaimulusApplication> {
   const environment = options.environment ?? {};
-  const workspaceSources = resolveWorkspaceSources(
-    options.workspaceSources,
-    environment,
-  );
   const runDataDir = path.resolve(
     options.runDataDir ??
       environment["RUN_DATA_DIR"] ??
       path.join(process.cwd(), "data"),
+  );
+  const driverCache = new WorkspaceDriverCache(runDataDir);
+  try {
+    return await composeApplication(
+      options,
+      environment,
+      runDataDir,
+      driverCache,
+    );
+  } catch (error) {
+    await driverCache.close().catch((cleanupError) => {
+      options.logger?.warn(
+        { err: cleanupError },
+        "workspace driver cache cleanup failed",
+      );
+    });
+    throw error;
+  }
+}
+
+async function composeApplication(
+  options: CreateFaimulusApplicationOptions,
+  environment: Environment,
+  runDataDir: string,
+  driverCache: WorkspaceDriverCache,
+): Promise<FaimulusApplication> {
+  const workspaceSources = resolveWorkspaceSources(
+    options.workspaceSources,
+    environment,
   );
   const logger = options.logger ?? silentRuntimeLogger;
   const secretResolver =
@@ -152,40 +179,46 @@ export async function createFaimulusApplication(
       );
     },
   });
-  const drivers = await loadDriversFromSources(
-    workspaceSources,
-    runDataDir,
-    environment,
-    options.workspaceDriverDependencyRoot ??
-      environment["WORKSPACE_DRIVER_DEPENDENCY_ROOT"],
-    (issue) => {
-      discoveryIssues.push({ kind: "driver", issue });
-      options.onDriverIssue?.(issue);
-    },
-  );
-  if (discoveryMode === "strict" && drivers.issues.length)
-    throw new FaimulusError(
-      "WORKSPACE_DISCOVERY_FAILED",
-      "One or more workspace drivers are invalid.",
-      "configuration",
-      { details: { issueCount: drivers.issues.length } },
+  const loadDrivers = (
+    kinds?: LoadWorkspaceDriversOptions["kinds"],
+    onIssue?: (issue: WorkspaceDriverIssue) => void,
+  ) =>
+    loadDriversFromSources(
+      workspaceSources,
+      runDataDir,
+      environment,
+      options.workspaceDriverDependencyRoot ??
+        environment["WORKSPACE_DRIVER_DEPENDENCY_ROOT"],
+      driverCache,
+      kinds,
+      onIssue,
     );
-  const providers = options.aiProviderRegistry ?? new AiProviderRegistry();
-  if (!options.aiProviderRegistry)
-    for (const driver of drivers.providers) providers.register(driver);
-  const memoryDrivers =
-    options.memoryDriverRegistry ?? new MemoryDriverRegistry();
-  if (!options.memoryDriverRegistry)
-    for (const driver of drivers.memories) memoryDrivers.register(driver);
+  const drivers = await loadDrivers(undefined, (issue) => {
+    discoveryIssues.push({ kind: "driver", issue });
+    options.onDriverIssue?.(issue);
+  });
+  if (discoveryMode === "strict") assertValidDrivers(drivers);
 
-  const loadAiModels = async () =>
+  const driverRegistries = (loaded: LoadedWorkspaceDrivers) => ({
+    drivers: loaded,
+    providers:
+      options.aiProviderRegistry ?? new AiProviderRegistry(loaded.providers),
+    memoryDrivers:
+      options.memoryDriverRegistry ?? new MemoryDriverRegistry(loaded.memories),
+  });
+  const initialDrivers = driverRegistries(drivers);
+
+  const loadAiModels = async (providers: AiProviderRegistry) =>
     options.aiModelRegistryStore ??
     WorkspaceAiModelRegistryStore.load(
       workspaceSources,
       providers,
       environment,
     );
-  const loadMemories = async (previous?: WorkspaceMemoryRegistryStore) =>
+  const loadMemories = async (
+    memoryDrivers: MemoryDriverRegistry,
+    previous?: WorkspaceMemoryRegistryStore,
+  ) =>
     options.memoryRegistryStore ??
     WorkspaceMemoryRegistryStore.load(
       workspaceSources,
@@ -243,8 +276,9 @@ export async function createFaimulusApplication(
   }
 
   const initialRegistries = {
-    aiModels: await loadAiModels(),
-    memories: await loadMemories(),
+    ...initialDrivers,
+    aiModels: await loadAiModels(initialDrivers.providers),
+    memories: await loadMemories(initialDrivers.memoryDrivers),
     toolsets: await loadToolsets(),
   };
   const initialCatalog = createWorkflowCatalog(initialWorkflows);
@@ -342,7 +376,6 @@ export async function createFaimulusApplication(
 
   const executionOptions = {
     modelCatalog: options.modelCatalog,
-    aiProviderRegistry: providers,
     baseToolsetCatalog: options.toolsetCatalog ?? new ToolsetCatalog(),
     workflowCheckpointStore: checkpointStore,
     secretResolver,
@@ -370,12 +403,22 @@ export async function createFaimulusApplication(
   const continuationExecutions = new Map<string, WorkflowExecutionService>();
   function createSnapshot(
     workflows: readonly DiscoveredWorkflow[],
-    { aiModels, memories, toolsets }: typeof initialRegistries,
+    {
+      drivers,
+      providers,
+      memoryDrivers,
+      aiModels,
+      memories,
+      toolsets,
+    }: typeof initialRegistries,
     workflowCatalog: ReturnType<typeof createWorkflowCatalog>,
     mcpOAuth: McpOAuthService | undefined,
   ) {
     return {
       workflows,
+      drivers,
+      providers,
+      memoryDrivers,
       aiModels,
       memories,
       toolsets,
@@ -383,6 +426,7 @@ export async function createFaimulusApplication(
       execution: new WorkflowExecutionService(
         {
           ...executionOptions,
+          aiProviderRegistry: providers,
           aiModelRegistryStore: aiModels,
           toolsetRegistryStore: toolsets,
           memoryCatalog: memories.catalog(),
@@ -599,7 +643,7 @@ export async function createFaimulusApplication(
   backgroundServices.push(asyncRuns);
   if (channelRuntime) backgroundServices.push(channelRuntime);
   backgroundServices.push(scheduler);
-  const resources: ApplicationResource[] = [];
+  const resources: ApplicationResource[] = [() => driverCache.close()];
   function ownRegistries({
     aiModels,
     memories,
@@ -644,10 +688,25 @@ export async function createFaimulusApplication(
       if (scope !== "workspace")
         return createSnapshot(workflows, current, catalog, current.mcpOAuth);
 
+      const nextDrivers = await prepareReloadSection("drivers", async () => {
+        const loaded = await loadDrivers(["provider", "memory"]);
+        assertValidDrivers(loaded);
+        return driverRegistries({
+          ...loaded,
+          channels: current.drivers.channels,
+          issues: current.drivers.issues.filter(
+            ({ kind }) => kind === "channel",
+          ),
+        });
+      });
       const registries = {
-        aiModels: await prepareReloadSection("ai-models", loadAiModels),
+        ...nextDrivers,
+        aiModels: await prepareReloadSection("ai-models", () =>
+          loadAiModels(nextDrivers.providers),
+        ),
         memories: await prepareReloadSection("memories", () =>
           loadMemories(
+            nextDrivers.memoryDrivers,
             current.memories instanceof WorkspaceMemoryRegistryStore
               ? current.memories
               : undefined,
@@ -678,9 +737,15 @@ export async function createFaimulusApplication(
       retainWorkflows(candidate);
       launches.replaceWorkflows(candidate.workflows);
       scheduler.replaceWorkflows(candidate.workflows);
-      for (let index = discoveryIssues.length - 1; index >= 0; index--)
-        if (discoveryIssues[index].kind === "workflow")
+      for (let index = discoveryIssues.length - 1; index >= 0; index--) {
+        const entry = discoveryIssues[index];
+        if (
+          entry.kind === "workflow" ||
+          (candidate.drivers !== current.drivers &&
+            entry.issue.kind !== "channel")
+        )
           discoveryIssues.splice(index, 1);
+      }
     },
     (candidate) => {
       try {
@@ -696,11 +761,17 @@ export async function createFaimulusApplication(
     get discoveredWorkflows() {
       return reloadCoordinator.snapshot.workflows;
     },
-    drivers,
+    get drivers() {
+      return reloadCoordinator.snapshot.drivers;
+    },
     discoveryIssues,
     configuration,
-    aiProviders: providers,
-    memoryDrivers,
+    get aiProviders() {
+      return reloadCoordinator.snapshot.providers;
+    },
+    get memoryDrivers() {
+      return reloadCoordinator.snapshot.memoryDrivers;
+    },
     get execution() {
       return reloadCoordinator.snapshot.execution;
     },
@@ -800,6 +871,7 @@ async function prepareReloadSection<T>(
 function workspaceReloadError(
   section:
     | "workflows"
+    | "drivers"
     | "ai-models"
     | "memories"
     | "toolsets"
@@ -815,12 +887,26 @@ function workspaceReloadError(
   );
 }
 
+function assertValidDrivers(drivers: LoadedWorkspaceDrivers): void {
+  if (drivers.issues.length)
+    throw new FaimulusError(
+      "WORKSPACE_DISCOVERY_FAILED",
+      "One or more workspace drivers are invalid.",
+      "configuration",
+      {
+        details: { issueCount: drivers.issues.length, issues: drivers.issues },
+      },
+    );
+}
+
 async function loadDriversFromSources(
   sources: readonly WorkspaceSource[],
   runDataDir: string,
   environment: Environment,
   configuredDependencyRoot: string | undefined,
-  onIssue: (issue: WorkspaceDriverIssue) => void,
+  cache: WorkspaceDriverCache,
+  kinds?: LoadWorkspaceDriversOptions["kinds"],
+  onIssue?: (issue: WorkspaceDriverIssue) => void,
 ): Promise<LoadedWorkspaceDrivers> {
   type Provider = LoadedWorkspaceDrivers["providers"][number];
   type Memory = LoadedWorkspaceDrivers["memories"][number];
@@ -836,7 +922,10 @@ async function loadDriversFromSources(
   const issues: WorkspaceDriverIssue[] = [];
   const selectedSources = new Map<string, WorkspaceSource>();
   for (const source of sources) {
-    for (const driver of await discoverWorkspaceDriverClaims(source.path)) {
+    for (const driver of await discoverWorkspaceDriverClaims(
+      source.path,
+      kinds,
+    )) {
       const key = `${driver.kind}\0${driver.type}`;
       const existing = selectedSources.get(key);
       if (existing?.priority === source.priority && existing.id !== source.id)
@@ -877,7 +966,7 @@ async function loadDriversFromSources(
         ? path.resolve(configuredDependencyRoot)
         : await prepareWorkspaceDriverDependencies({
             workspaceRoot: source.path,
-            runDataDir,
+            runDataDir: await cache.root(),
             environment,
           })
       : undefined;
@@ -885,13 +974,15 @@ async function loadDriversFromSources(
       workspaceRoot: source.path,
       runDataDir,
       dependencyRoot,
+      cache,
+      kinds,
       origin: workspaceOrigin(source),
       acceptDriver: (kind, type) =>
         selectedSources.get(`${kind}\0${type}`)?.id === source.id,
       onIssue: (raw) => {
         const issue = { ...raw, sourceId: source.id };
         issues.push(issue);
-        onIssue(issue);
+        onIssue?.(issue);
       },
     });
     for (const driver of loaded.providers)

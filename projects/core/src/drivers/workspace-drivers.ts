@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { builtinModules } from "node:module";
 import path from "node:path";
@@ -62,15 +63,60 @@ export interface LoadWorkspaceDriversOptions {
   onIssue?: (issue: WorkspaceDriverIssue) => void;
   origin?: WorkspaceOrigin;
   acceptDriver?: (kind: DriverKind, type: string) => boolean;
+  kinds?: readonly DriverKind[];
+  cache?: WorkspaceDriverCache;
+}
+
+type LoadedDriver =
+  | {
+      kind: "provider";
+      definition: LoadedWorkspaceDrivers["providers"][number];
+    }
+  | { kind: "memory"; definition: LoadedWorkspaceDrivers["memories"][number] }
+  | { kind: "channel"; definition: LoadedWorkspaceDrivers["channels"][number] };
+
+/** Owns files pinned by this application's driver generations until shutdown. */
+export class WorkspaceDriverCache {
+  readonly packages = new Map<
+    string,
+    {
+      fingerprint: string;
+      inputs: readonly string[];
+      driver: LoadedDriver;
+    }
+  >();
+  private directory?: Promise<string>;
+
+  constructor(private readonly runDataDir: string) {}
+
+  root(): Promise<string> {
+    return (this.directory ??= fs
+      .mkdir(this.runDataDir, { recursive: true })
+      .then(() =>
+        fs.mkdtemp(path.join(this.runDataDir, ".workspace-driver-runtime-")),
+      )
+      .catch((error: unknown) => {
+        this.directory = undefined;
+        throw error;
+      }));
+  }
+
+  async close(): Promise<void> {
+    if (!this.directory) return;
+    const root = await this.directory.catch(() => undefined);
+    if (root) await fs.rm(root, { recursive: true, force: true });
+    this.packages.clear();
+  }
 }
 
 /** Reads valid driver manifests without compiling or loading their packages. */
 export async function discoverWorkspaceDriverClaims(
   workspaceRoot: string,
+  kinds: readonly DriverKind[] = KINDS,
 ): Promise<Array<{ kind: DriverKind; type: string }>> {
   const claims: Array<{ kind: DriverKind; type: string }> = [];
   const driversRoot = path.join(workspaceRoot, "drivers");
-  for (const kind of KINDS) {
+  for (const kind of kinds) {
     const kindDirectory = path.join(driversRoot, kind);
     let entries;
     try {
@@ -112,19 +158,12 @@ export async function loadWorkspaceDrivers(
     options.dependencyRoot,
     (value) => report(value, issues, options.onIssue),
     options.acceptDriver,
+    options.kinds ?? KINDS,
   );
   if (!packages.length)
     return { providers: [], memories: [], channels: [], issues };
 
-  const outputParent = path.join(
-    options.runDataDir,
-    ".compiled-drivers",
-    options.origin?.sourceId ?? "application",
-  );
-  await fs.rm(outputParent, { recursive: true, force: true });
-  await fs.mkdir(outputParent, { recursive: true });
-  const outputRoot = await fs.mkdtemp(path.join(outputParent, "startup-"));
-  await linkDependencyTree(outputRoot, options.dependencyRoot);
+  let outputRoot: string | undefined;
 
   const providers: Array<AiProviderDefinition & { origin: WorkspaceOrigin }> =
     [];
@@ -149,57 +188,145 @@ export async function loadWorkspaceDrivers(
       continue;
     }
     types.add(key);
+    const cacheKey = `${options.origin?.sourceId ?? "application"}\0${driverPackage.manifestPath}`;
+    const cached = options.cache?.packages.get(cacheKey);
+    let driver: LoadedDriver;
+    let stage: WorkspaceDriverIssue["stage"] = "typecheck";
     try {
-      typecheck(driverPackage);
-    } catch (error) {
-      report(
-        driverIssue(driverPackage, "typecheck", errorMessage(error)),
-        issues,
-        options.onIssue,
-      );
-      continue;
-    }
-
-    let outputFile: string;
-    try {
-      outputFile = await compile(driverPackage, outputRoot);
-    } catch (error) {
-      report(
-        driverIssue(driverPackage, "compile", errorMessage(error)),
-        issues,
-        options.onIssue,
-      );
-      continue;
-    }
-
-    try {
-      const exported = await importDefault(outputFile);
-      switch (driverPackage.manifest.kind) {
-        case "provider":
-          providers.push(
-            withOrigin(parseProvider(exported, driverPackage), options.origin),
+      const knownInputs = cached?.inputs ?? [];
+      const original = options.cache
+        ? await driverFingerprint(driverPackage, knownInputs)
+        : undefined;
+      if (cached && cached.fingerprint === original) {
+        driver = cached.driver;
+      } else {
+        const typeInputs = typecheck(driverPackage);
+        stage = "compile";
+        outputRoot ??= await createOutputRoot(options);
+        const { outputFile, inputs: bundleInputs } = await compile(
+          driverPackage,
+          outputRoot,
+        );
+        const inputs = [...typeInputs, ...bundleInputs];
+        if (
+          options.cache &&
+          original !== (await driverFingerprint(driverPackage, knownInputs))
+        )
+          throw new Error(
+            "Driver files changed during compilation; retry the reload",
           );
-          break;
-        case "memory":
-          memories.push(
-            withOrigin(parseMemory(exported, driverPackage), options.origin),
-          );
-          break;
-        case "channel":
-          channels.push(
-            withOrigin(parseChannel(exported, driverPackage), options.origin),
-          );
-          break;
+        const fingerprint = options.cache
+          ? await driverFingerprint(driverPackage, inputs)
+          : undefined;
+        stage = "load";
+        driver = await loadDriver(outputFile, driverPackage, options.origin);
+        if (fingerprint !== undefined)
+          options.cache!.packages.set(cacheKey, {
+            fingerprint,
+            inputs,
+            driver,
+          });
       }
     } catch (error) {
       report(
-        driverIssue(driverPackage, "load", errorMessage(error)),
+        driverIssue(driverPackage, stage, errorMessage(error)),
         issues,
         options.onIssue,
       );
+      continue;
+    }
+    switch (driver.kind) {
+      case "provider":
+        providers.push(driver.definition);
+        break;
+      case "memory":
+        memories.push(driver.definition);
+        break;
+      case "channel":
+        channels.push(driver.definition);
+        break;
     }
   }
   return { providers, memories, channels, issues };
+}
+
+async function createOutputRoot(
+  options: LoadWorkspaceDriversOptions,
+): Promise<string> {
+  const parent = path.join(
+    options.cache ? await options.cache.root() : options.runDataDir,
+    ".compiled-drivers",
+    options.origin?.sourceId ?? "application",
+  );
+  await fs.mkdir(parent, { recursive: true });
+  const outputRoot = await fs.mkdtemp(path.join(parent, "generation-"));
+  await linkDependencyTree(outputRoot, options.dependencyRoot);
+  return outputRoot;
+}
+
+async function loadDriver(
+  outputFile: string,
+  driverPackage: DriverPackage,
+  origin: WorkspaceOrigin | undefined,
+): Promise<LoadedDriver> {
+  const exported = await importDefault(outputFile);
+  const { kind } = driverPackage.manifest;
+  switch (kind) {
+    case "provider":
+      return {
+        kind,
+        definition: withOrigin(parseProvider(exported, driverPackage), origin),
+      };
+    case "memory":
+      return {
+        kind,
+        definition: withOrigin(parseMemory(exported, driverPackage), origin),
+      };
+    case "channel":
+      return {
+        kind,
+        definition: withOrigin(parseChannel(exported, driverPackage), origin),
+      };
+  }
+}
+
+async function driverFingerprint(
+  driverPackage: DriverPackage,
+  inputs: readonly string[],
+): Promise<string> {
+  const { driverDirectory, dependencyDirectory, dependencies } = driverPackage;
+  const hash = createHash("sha256");
+  if (dependencies.size) hash.update(dependencyDirectory);
+  const files = new Set(await packageFiles(driverDirectory));
+  // Keep relative imports shared outside the package in the cache key too.
+  for (const input of inputs)
+    if (!input.split(path.sep).includes("node_modules")) files.add(input);
+  for (const file of [...files].sort()) {
+    hash.update(file);
+    hash.update("\0");
+    try {
+      hash.update(
+        createHash("sha256")
+          .update(await fs.readFile(file))
+          .digest(),
+      );
+    } catch (error) {
+      if (!isNotFound(error)) throw error;
+      hash.update("missing");
+    }
+  }
+  return hash.digest("hex");
+}
+
+async function packageFiles(directory: string): Promise<string[]> {
+  const files: string[] = [];
+  for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name === ".git") continue;
+    const filename = path.join(directory, entry.name);
+    if (entry.isDirectory()) files.push(...(await packageFiles(filename)));
+    else if (entry.isFile()) files.push(filename);
+  }
+  return files;
 }
 
 function withOrigin<T extends object>(
@@ -216,9 +343,10 @@ async function discoverPackages(
   dependencyRoot: string | undefined,
   onIssue: LoadWorkspaceDriversOptions["onIssue"],
   acceptDriver: LoadWorkspaceDriversOptions["acceptDriver"],
+  kinds: readonly DriverKind[],
 ): Promise<DriverPackage[]> {
   const packages: DriverPackage[] = [];
-  for (const kind of KINDS) {
+  for (const kind of kinds) {
     const kindDirectory = path.join(driversRoot, kind);
     let entries;
     try {
@@ -333,7 +461,7 @@ async function declaredDependencies(
   return new Set(Object.keys(dependencies));
 }
 
-function typecheck(driverPackage: DriverPackage): void {
+function typecheck(driverPackage: DriverPackage): string[] {
   const compilerOptions: ts.CompilerOptions = {
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.ESNext,
@@ -380,7 +508,11 @@ function typecheck(driverPackage: DriverPackage): void {
     host,
   );
   const diagnostics = ts.getPreEmitDiagnostics(program);
-  if (!diagnostics.length) return;
+  if (!diagnostics.length)
+    return program
+      .getSourceFiles()
+      .filter((file) => !program.isSourceFileFromExternalLibrary(file))
+      .map((file) => path.resolve(file.fileName));
   throw new Error(
     ts.formatDiagnostics(diagnostics, {
       getCanonicalFileName: (filename) => filename,
@@ -414,7 +546,7 @@ function typeRoots(start: string): string[] {
 async function compile(
   driverPackage: DriverPackage,
   outputRoot: string,
-): Promise<string> {
+): Promise<{ outputFile: string; inputs: string[] }> {
   const outputDirectory = path.join(
     outputRoot,
     driverPackage.manifest.kind,
@@ -426,7 +558,7 @@ async function compile(
     driverPackage.dependencyDirectory,
   );
   const outputFile = path.join(outputDirectory, "index.mjs");
-  await build({
+  const result = await build({
     entryPoints: [driverPackage.entrypointPath],
     outfile: outputFile,
     bundle: true,
@@ -434,10 +566,16 @@ async function compile(
     platform: "node",
     target: "node24",
     sourcemap: true,
+    metafile: true,
     plugins: [dependencyPolicy(driverPackage)],
     logLevel: "silent",
   });
-  return outputFile;
+  return {
+    outputFile,
+    inputs: Object.keys(result.metafile.inputs).map((file) =>
+      path.resolve(file),
+    ),
+  };
 }
 
 function dependencyPolicy(driverPackage: DriverPackage): Plugin {

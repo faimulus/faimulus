@@ -135,7 +135,6 @@ export async function buildApp(
   for (const issue of driverIssues) logWorkspaceDriverIssue(app, issue);
 
   const runStore = sharedApplication.stores.runs;
-  const aiProviderRegistry = sharedApplication.aiProviders;
   const authorizationStore = sharedApplication.stores.authorization;
   reloadGrantUpdater.current = (workflows) => {
     const grants = allCapabilityGrants(workflows);
@@ -145,7 +144,6 @@ export async function buildApp(
   const fullAccessGrants = allCapabilityGrants(discoveredWorkflows());
   for (const apiKey of configuredApiKeys)
     authorizationStore.setGrants(apiKey.principalId, fullAccessGrants);
-  const memoryDriverRegistry = sharedApplication.memoryDrivers;
   const eventHub = new RunEventHub(
     runStore,
     sharedApplication.events.runs,
@@ -229,12 +227,14 @@ export async function buildApp(
         stage: "discovery",
         message: entry.issue.message,
       })),
-    ...driverIssues.map((issue) => ({
-      kind: "driver" as const,
-      name: issue.type ?? issue.driverName,
-      stage: issue.stage,
-      message: `Driver could not be loaded during ${issue.stage}.`,
-    })),
+    ...sharedApplication.discoveryIssues
+      .filter((entry) => entry.kind === "driver")
+      .map(({ issue }) => ({
+        kind: "driver" as const,
+        name: issue.type ?? issue.driverName,
+        stage: issue.stage,
+        message: `Driver could not be loaded during ${issue.stage}.`,
+      })),
   ]);
   registerChannelIntegrationRoutes(app, {
     registry: channelIntegrations,
@@ -260,12 +260,12 @@ export async function buildApp(
   registerAuthorizationRoutes(app, authorizationStore);
   registerAiModelRoutes(
     app,
-    aiProviderRegistry,
+    () => sharedApplication.aiProviders,
     () => sharedApplication.stores.aiModels,
   );
   registerMemoryRoutes(
     app,
-    memoryDriverRegistry,
+    () => sharedApplication.memoryDrivers,
     () => sharedApplication.stores.memories,
   );
   registerRunRoutes(app, {

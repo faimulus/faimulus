@@ -5,7 +5,7 @@ This page contains the detailed operational API, adapter example, discovery rule
 The server loads trusted driver packages at startup and runs all enabled
 channel instances in one process. A driver defines one channel type, such as
 `whatsapp`; an instance is one configured account or endpoint of that type.
-Adding or changing a driver requires a server restart. There is no hot
+Adding or changing a channel driver requires a server restart. There is no hot
 reload or sandboxing in API version 1.
 
 ## Run and manage channels
@@ -186,9 +186,9 @@ services:
         read_only: true
 ```
 
-At startup, Faimulus installs locked production dependencies into a
-content-addressed cache below `RUN_DATA_DIR`. An unchanged dependency hash
-reuses the existing cache. Set `WORKSPACE_DRIVER_DEPENDENCY_ROOT` only to use a
+At startup, Faimulus installs locked production dependencies into an
+application-owned cache below `RUN_DATA_DIR`. Dependency versions are reused
+within that process. Set `WORKSPACE_DRIVER_DEPENDENCY_ROOT` only to use a
 preinstalled tree instead. Driver and dependency lifecycle code is fully trusted
 and runs with the server's process permissions. Registry access is required when
 a new dependency hash is first installed.

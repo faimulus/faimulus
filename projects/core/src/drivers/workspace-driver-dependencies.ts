@@ -34,48 +34,70 @@ export async function prepareWorkspaceDriverDependencies(
 
   const files = await dependencyFiles(driversRoot, packagePath, lockPath);
   const hash = createHash("sha256");
-  for (const file of files) {
-    hash.update(path.relative(driversRoot, file));
+  const inputs = await Promise.all(
+    files.map(async (file) => ({
+      relative: path.relative(driversRoot, file),
+      content: await fs.readFile(file),
+    })),
+  );
+  for (const { relative, content } of inputs) {
+    hash.update(relative);
     hash.update("\0");
-    hash.update(await fs.readFile(file));
+    hash.update(content);
     hash.update("\0");
   }
 
   const cacheRoot = path.join(options.runDataDir, CACHE_DIRECTORY);
-  const dependencyRoot = path.join(cacheRoot, hash.digest("hex"));
-  if (await exists(path.join(dependencyRoot, COMPLETE_MARKER)))
-    return dependencyRoot;
+  const digest = hash.digest("hex");
+  const referenceFile = path.join(cacheRoot, `${digest}.ref`);
+  const cached = await readCacheReference(referenceFile);
+  if (cached) return cached;
 
   await fs.mkdir(cacheRoot, { recursive: true });
-  const temporaryRoot = await fs.mkdtemp(path.join(cacheRoot, ".install-"));
+  // npm may create absolute workspace junctions on Windows. The install's
+  // directory must stay at the same path after it has been published.
+  const dependencyRoot = await fs.mkdtemp(path.join(cacheRoot, "install-"));
   try {
-    for (const file of files) {
-      const relative = path.relative(driversRoot, file);
-      const destination = path.join(temporaryRoot, relative);
+    for (const { relative, content } of inputs) {
+      const destination = path.join(dependencyRoot, relative);
       await fs.mkdir(path.dirname(destination), { recursive: true });
-      await fs.copyFile(file, destination);
+      await fs.writeFile(destination, content);
     }
     await (
       options.install ??
       ((directory) => installDependencies(directory, options.environment ?? {}))
-    )(temporaryRoot);
-    await fs.writeFile(path.join(temporaryRoot, COMPLETE_MARKER), "");
+    )(dependencyRoot);
+    const marker = path.join(dependencyRoot, COMPLETE_MARKER);
+    await fs.writeFile(marker, path.basename(dependencyRoot));
     try {
-      await fs.rename(temporaryRoot, dependencyRoot);
+      await fs.link(marker, referenceFile);
     } catch (error) {
-      if (
-        !(await exists(path.join(dependencyRoot, COMPLETE_MARKER))) ||
-        !isAlreadyExists(error)
-      )
-        throw error;
-      await fs.rm(temporaryRoot, { recursive: true, force: true });
+      if (!isAlreadyExists(error)) throw error;
+      const winner = await readCacheReference(referenceFile);
+      if (!winner) throw error;
+      await fs.rm(dependencyRoot, { recursive: true, force: true });
+      return winner;
     }
-    await removeObsoleteCaches(cacheRoot, dependencyRoot);
     return dependencyRoot;
   } catch (error) {
-    await fs.rm(temporaryRoot, { recursive: true, force: true });
+    await fs.rm(dependencyRoot, { recursive: true, force: true });
     throw error;
   }
+}
+
+async function readCacheReference(
+  referenceFile: string,
+): Promise<string | undefined> {
+  let directory: string;
+  try {
+    directory = await fs.readFile(referenceFile, "utf8");
+  } catch (error) {
+    if (isNotFound(error)) return undefined;
+    throw error;
+  }
+  if (!/^install-[a-zA-Z0-9]+$/.test(directory))
+    throw new Error("Invalid workspace driver dependency cache reference");
+  return path.join(path.dirname(referenceFile), directory);
 }
 
 async function dependencyFiles(
@@ -109,14 +131,22 @@ async function installDependencies(
   directory: string,
   environment: NodeJS.ProcessEnv,
 ): Promise<void> {
-  const command = process.platform === "win32" ? "npm.cmd" : "npm";
+  const windows = process.platform === "win32";
+  const command = windows ? "cmd.exe" : "npm";
+  const args = [
+    "ci",
+    "--omit=dev",
+    "--no-audit",
+    "--no-fund",
+    "--prefer-offline",
+  ];
   await new Promise<void>((resolve, reject) => {
     const child = spawn(
       command,
-      ["ci", "--omit=dev", "--no-audit", "--no-fund"],
+      windows ? ["/d", "/c", "npm.cmd", ...args] : args,
       {
         cwd: directory,
-        env: environment,
+        env: { ...process.env, ...environment },
         stdio: "inherit",
       },
     );
@@ -133,18 +163,6 @@ async function installDependencies(
         );
     });
   });
-}
-
-async function removeObsoleteCaches(
-  cacheRoot: string,
-  activeRoot: string,
-): Promise<void> {
-  for (const entry of await fs.readdir(cacheRoot, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const candidate = path.join(cacheRoot, entry.name);
-    if (candidate !== activeRoot)
-      await fs.rm(candidate, { recursive: true, force: true });
-  }
 }
 
 async function exists(filePath: string): Promise<boolean> {

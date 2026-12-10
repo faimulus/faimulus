@@ -9,18 +9,20 @@ import { errorBody } from "../http/errors";
 /** Registers memory routes with its host application. */
 export function registerMemoryRoutes(
   app: FastifyInstance,
-  drivers: MemoryDriverRegistry,
+  drivers: () => MemoryDriverRegistry,
   store: () => MemoryRegistryStore,
 ): void {
   app.get("/api/memory/drivers", async () =>
-    drivers.values().map((definition) => ({
-      type: definition.type,
-      kind: definition.kind,
-      displayName: definition.displayName,
-      supportedScopes: [...definition.supportedScopes],
-      configSchema: definition.configSchema,
-      ...("origin" in definition ? { origin: definition.origin } : {}),
-    })),
+    drivers()
+      .values()
+      .map((definition) => ({
+        type: definition.type,
+        kind: definition.kind,
+        displayName: definition.displayName,
+        supportedScopes: [...definition.supportedScopes],
+        configSchema: definition.configSchema,
+        ...("origin" in definition ? { origin: definition.origin } : {}),
+      })),
   );
 
   app.get("/api/memories", async () => store().list());
