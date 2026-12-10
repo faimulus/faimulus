@@ -13,11 +13,11 @@ import { trustedProxyPrincipal } from "../runtime/authorization/http";
 /** Registers toolset routes with its host application. */
 export function registerToolsetRoutes(
   app: FastifyInstance,
-  store: ToolsetRegistryStore,
+  store: () => ToolsetRegistryStore,
   options: { oauth?: McpOAuthService; trustedIdentityHeader?: string } = {},
 ): void {
   app.get("/api/toolsets", async () =>
-    (await store.list()).map((record) => ({
+    (await store().list()).map((record) => ({
       ...record,
       ...(record.description ? { description: record.description } : {}),
       provider: {
@@ -53,7 +53,8 @@ export function registerToolsetRoutes(
   app.get<{ Params: { name: string } }>(
     "/api/toolsets/:name/tools",
     async (request, reply) => {
-      const record = await store.get(request.params.name);
+      const registry = store();
+      const record = await registry.get(request.params.name);
       if (!record)
         return reply
           .status(404)
@@ -77,7 +78,7 @@ export function registerToolsetRoutes(
         },
       ]);
       try {
-        const policies = await store.listPolicies();
+        const policies = await registry.listPolicies();
         const byName = new Map(
           policies
             .filter(({ toolsetName }) => toolsetName === record.name)
@@ -98,7 +99,7 @@ export function registerToolsetRoutes(
   app.get<{ Params: { name: string } }>(
     "/api/toolsets/:name/connection",
     async (request) => {
-      const record = await bearerToolset(store, request.params.name);
+      const record = await bearerToolset(store(), request.params.name);
       const principal = requirePrincipal(
         request.headers,
         options.trustedIdentityHeader,
@@ -128,7 +129,7 @@ export function registerToolsetRoutes(
       },
     },
     async (request) => {
-      const record = await bearerToolset(store, request.params.name);
+      const record = await bearerToolset(store(), request.params.name);
       const principal = requirePrincipal(
         request.headers,
         options.trustedIdentityHeader,
@@ -144,7 +145,7 @@ export function registerToolsetRoutes(
   app.delete<{ Params: { name: string } }>(
     "/api/toolsets/:name/connection",
     async (request, reply) => {
-      const record = await bearerToolset(store, request.params.name);
+      const record = await bearerToolset(store(), request.params.name);
       const principal = requirePrincipal(
         request.headers,
         options.trustedIdentityHeader,
@@ -157,7 +158,7 @@ export function registerToolsetRoutes(
   app.get<{ Params: { name: string } }>(
     "/api/toolsets/:name/oauth/connection",
     async (request) => {
-      const record = await oauthToolset(store, request.params.name);
+      const record = await oauthToolset(store(), request.params.name);
       const principal = requirePrincipal(
         request.headers,
         options.trustedIdentityHeader,
@@ -169,7 +170,7 @@ export function registerToolsetRoutes(
   app.post<{ Params: { name: string } }>(
     "/api/toolsets/:name/oauth/start",
     async (request) => {
-      const record = await oauthToolset(store, request.params.name);
+      const record = await oauthToolset(store(), request.params.name);
       const principal = requirePrincipal(
         request.headers,
         options.trustedIdentityHeader,
@@ -204,7 +205,7 @@ export function registerToolsetRoutes(
       },
     },
     async (request) => {
-      await oauthToolset(store, request.params.name);
+      await oauthToolset(store(), request.params.name);
       return requireOAuth(options.oauth).complete(
         request.body.state,
         request.body.code,
@@ -244,7 +245,7 @@ export function registerToolsetRoutes(
   app.delete<{ Params: { name: string } }>(
     "/api/toolsets/:name/oauth/connection",
     async (request, reply) => {
-      const record = await oauthToolset(store, request.params.name);
+      const record = await oauthToolset(store(), request.params.name);
       const principal = requirePrincipal(
         request.headers,
         options.trustedIdentityHeader,

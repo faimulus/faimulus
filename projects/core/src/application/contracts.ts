@@ -95,6 +95,8 @@ export interface CreateFaimulusApplicationOptions {
   channelDataDir?: string;
   workspaceDriverDependencyRoot?: string;
   backgroundServices?: readonly BackgroundService[];
+  /** Applies host-side grants before publishing a reload; throwing aborts it. */
+  beforeWorkflowsReloaded?: (workflows: readonly DiscoveredWorkflow[]) => void;
   onWorkflowsReloaded?: (workflows: readonly DiscoveredWorkflow[]) => void;
 }
 
@@ -126,6 +128,10 @@ export interface FaimulusApplication {
     memories: MemoryRegistryStore;
     toolsets: ToolsetRegistryStore;
     configuration: WorkspaceConfigurationStore;
+  };
+  workspace: {
+    /** Reloads workspace workflows and configuration using the installed drivers. */
+    reload(): Promise<readonly DiscoveredWorkflow[]>;
   };
   workflows: {
     list(): readonly DiscoveredWorkflow[];

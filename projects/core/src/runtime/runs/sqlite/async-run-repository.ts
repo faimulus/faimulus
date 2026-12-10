@@ -132,17 +132,26 @@ export class SqliteAsyncRunRepository {
     return rows.map((row) => this.fromRow(row));
   }
 
-  /** Finds active runs for a durable workflow reference. */
+  /** Finds active runs for a durable reference, optionally across its snapshots. */
   async findActiveByWorkflowReference(
     workflowReference: string,
+    includeSnapshots = false,
   ): Promise<AsyncRunRecord[]> {
+    const reference = includeSnapshots
+      ? workflowReference.split("?snapshot=", 1)[0]
+      : workflowReference;
+    // The exclusive bound uses the ASCII character after "=" so SQLite can
+    // use the flow_path index for snapshot suffixes, as well as exact matches.
+    const snapshotStart = includeSnapshots ? `${reference}?snapshot=` : null;
+    const snapshotEnd = includeSnapshots ? `${reference}?snapshot>` : null;
     const rows = this.db
       .prepare(
-        `SELECT * FROM async_runs WHERE flow_path = ?
+        `SELECT * FROM async_runs
+        WHERE (flow_path = ? OR (flow_path >= ? AND flow_path < ?))
         AND status IN ('queued','running','paused','suspended')
         ORDER BY created_at DESC, id DESC`,
       )
-      .all(workflowReference) as unknown as RunRow[];
+      .all(reference, snapshotStart, snapshotEnd) as unknown as RunRow[];
     return rows.map((row) => this.fromRow(row));
   }
 

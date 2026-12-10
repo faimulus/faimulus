@@ -80,6 +80,7 @@ export function registerWebhookRoutes(
           .send(errorBody("WORKFLOW_NOT_FOUND", "Workflow was not found."));
       const runs = await runStore.findActiveByWorkflowReference(
         workflowReferenceKey(workflow),
+        true,
       );
       return runs.map((run: AsyncRunRecord) =>
         toPublicRun(run, undefined, {

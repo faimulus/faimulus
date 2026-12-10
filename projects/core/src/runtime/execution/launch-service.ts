@@ -38,14 +38,19 @@ export class WorkflowLaunchService {
   private registry: ReadonlyMap<string, DiscoveredWorkflow>;
 
   constructor(
-    readonly workflows: readonly DiscoveredWorkflow[],
-    private readonly execution: WorkflowExecutionService,
+    workflows: readonly DiscoveredWorkflow[],
+    private readonly execution:
+      WorkflowExecutionService | (() => WorkflowExecutionService),
     private readonly asyncRuns: AsyncRunService,
     private readonly logger: RuntimeLogger,
   ) {
     this.registry = new Map(
       workflows.map((workflow) => [workflow.manifest.id, workflow]),
     );
+  }
+
+  get workflows(): readonly DiscoveredWorkflow[] {
+    return [...this.registry.values()];
   }
 
   /** Replaces the set used for new launches. */
@@ -79,7 +84,11 @@ export class WorkflowLaunchService {
     const log = options.logger ?? this.logger;
     logWorkflowStart(log, workflow.flowPath, workflow.workflow);
     try {
-      const result = await this.execution.run(
+      const execution =
+        typeof this.execution === "function"
+          ? this.execution()
+          : this.execution;
+      const result = await execution.run(
         workflow.workflow,
         input,
         log,

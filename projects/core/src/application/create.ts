@@ -53,8 +53,10 @@ import {
   workspaceOrigin,
   type WorkspaceSource,
 } from "../workspace/sources";
-import { workflowReferenceKey } from "../workflow/path";
-import { parseWorkflowReferenceKey } from "../workflow/path";
+import {
+  parseWorkflowReferenceKey,
+  workflowReferenceKey,
+} from "../workflow/path";
 import { WorkspaceReloadCoordinator } from "../workspace/reload";
 import { loadWorkflow } from "../workflow/loader";
 
@@ -137,7 +139,7 @@ export async function createFaimulusApplication(
       "configuration",
     );
   const discoveryIssues: WorkspaceDiscoveryIssue[] = [];
-  let discoveredWorkflows = await discoverWorkspaceWorkflows(workspaceSources, {
+  const initialWorkflows = await discoverWorkspaceWorkflows(workspaceSources, {
     strict: discoveryMode === "strict",
     onIssue: (issue) => {
       discoveryIssues.push({ kind: "workflow", issue });
@@ -176,57 +178,77 @@ export async function createFaimulusApplication(
   if (!options.memoryDriverRegistry)
     for (const driver of drivers.memories) memoryDrivers.register(driver);
 
-  const aiModels =
+  const loadAiModels = async () =>
     options.aiModelRegistryStore ??
-    (await WorkspaceAiModelRegistryStore.load(
+    WorkspaceAiModelRegistryStore.load(
       workspaceSources,
       providers,
       environment,
-    ));
-  const memories =
+    );
+  const loadMemories = async (previous?: WorkspaceMemoryRegistryStore) =>
     options.memoryRegistryStore ??
-    (await WorkspaceMemoryRegistryStore.load(
+    WorkspaceMemoryRegistryStore.load(
       workspaceSources,
       memoryDrivers,
       environment,
-    ));
-  const toolsets =
+      previous,
+    );
+  const loadToolsets = async () =>
     options.toolsetRegistryStore ??
-    (await WorkspaceToolsetRegistryStore.load(workspaceSources, environment));
-  const credentialToolsets = (await toolsets.list()).filter(
-    (record) =>
-      record.provider.auth?.type === "oauth2" ||
-      record.provider.auth?.type === "bearer",
-  );
-  const oauthToolsets = credentialToolsets.filter(
-    (record) => record.provider.auth?.type === "oauth2",
-  );
-  let mcpOAuth: McpOAuthService | undefined;
-  if (credentialToolsets.length > 0) {
-    const encryptionKey =
-      options.mcpOAuthEncryptionKey ?? environment["MCP_OAUTH_ENCRYPTION_KEY"];
-    const redirectUri =
-      options.mcpOAuthRedirectUri ?? environment["MCP_OAUTH_REDIRECT_URI"];
+    WorkspaceToolsetRegistryStore.load(workspaceSources, environment);
+
+  const encryptionKey =
+    options.mcpOAuthEncryptionKey ?? environment["MCP_OAUTH_ENCRYPTION_KEY"];
+  const redirectUri =
+    options.mcpOAuthRedirectUri ?? environment["MCP_OAUTH_REDIRECT_URI"];
+  async function prepareMcpOAuth(
+    toolsets: Awaited<ReturnType<typeof loadToolsets>>,
+    current?: McpOAuthService,
+  ): Promise<McpOAuthService | undefined> {
+    const credentialToolsets = (await toolsets.list()).filter(
+      (record) =>
+        record.provider.auth?.type === "oauth2" ||
+        record.provider.auth?.type === "bearer",
+    );
+    if (!credentialToolsets.length) return current;
+
     if (!encryptionKey)
       throw new FaimulusError(
         "MCP_OAUTH_NOT_CONFIGURED",
         "Encrypted MCP connections require MCP_OAUTH_ENCRYPTION_KEY.",
         "configuration",
       );
-    if (oauthToolsets.length > 0 && !redirectUri)
+    if (
+      !redirectUri &&
+      credentialToolsets.some(
+        (record) => record.provider.auth?.type === "oauth2",
+      )
+    )
       throw new FaimulusError(
         "MCP_OAUTH_NOT_CONFIGURED",
         "MCP OAuth requires MCP_OAUTH_REDIRECT_URI.",
         "configuration",
       );
-    mcpOAuth = new McpOAuthService(
-      options.mcpOAuthDatabaseFile ?? path.join(runDataDir, "mcp-oauth.sqlite"),
-      encryptionKey,
-      redirectUri,
-      undefined,
-      logger,
+    return (
+      current ??
+      new McpOAuthService(
+        options.mcpOAuthDatabaseFile ??
+          path.join(runDataDir, "mcp-oauth.sqlite"),
+        encryptionKey,
+        redirectUri,
+        undefined,
+        logger,
+      )
     );
   }
+
+  const initialRegistries = {
+    aiModels: await loadAiModels(),
+    memories: await loadMemories(),
+    toolsets: await loadToolsets(),
+  };
+  const initialCatalog = createWorkflowCatalog(initialWorkflows);
+  const initialMcpOAuth = await prepareMcpOAuth(initialRegistries.toolsets);
   const runDatabaseFile =
     options.runDatabaseFile ?? path.join(runDataDir, "runs.sqlite");
   const configDatabaseFile =
@@ -278,13 +300,6 @@ export async function createFaimulusApplication(
   const channels = options.channelStore ?? defaultStorage?.channels;
   const applicationEventStore =
     options.applicationEventStore ?? defaultStorage!.applicationEvents;
-  const workflowCatalog = createWorkflowCatalog(discoveredWorkflows);
-  const workflowReferences = new Map(
-    discoveredWorkflows.map((workflow) => [
-      workflowReferenceKey(workflow),
-      workflow,
-    ]),
-  );
   const configuration = new WorkspaceConfigurationStore(
     workspaceSources,
     environment,
@@ -303,7 +318,7 @@ export async function createFaimulusApplication(
         }),
       ),
       runDataDir,
-      workflowCount: discoveredWorkflows.length,
+      workflowCount: initialWorkflows.length,
       providerDriverCount: drivers.providers.length,
       memoryDriverCount: drivers.memories.length,
       channelDriverCount: drivers.channels.length,
@@ -313,7 +328,7 @@ export async function createFaimulusApplication(
   );
 
   const getWorkflow = (id: string): DiscoveredWorkflow => {
-    const workflow = discoveredWorkflows.find(
+    const workflow = reloadCoordinator.snapshot.workflows.find(
       (candidate) => candidate.manifest.id === id,
     );
     if (!workflow)
@@ -325,18 +340,11 @@ export async function createFaimulusApplication(
     return workflow;
   };
 
-  const workflowsByReference = workflowReferences;
-  const workflowsRoot = process.cwd();
-  const execution = new WorkflowExecutionService({
+  const executionOptions = {
     modelCatalog: options.modelCatalog,
-    aiModelRegistryStore: aiModels,
     aiProviderRegistry: providers,
     baseToolsetCatalog: options.toolsetCatalog ?? new ToolsetCatalog(),
-    toolsetRegistryStore: toolsets,
-    mcpOAuth,
-    workflowCatalog,
     workflowCheckpointStore: checkpointStore,
-    memoryCatalog: memories.catalog(),
     secretResolver,
     httpPolicy: options.httpPolicy ?? {
       allowHttp: true,
@@ -358,7 +366,75 @@ export async function createFaimulusApplication(
       !options.httpPolicy &&
       !options.httpTransport,
     includeWorkflowDiagnostics: environment["LOG_DIAGNOSTICS"] === "true",
-  });
+  };
+  const continuationExecutions = new Map<string, WorkflowExecutionService>();
+  function createSnapshot(
+    workflows: readonly DiscoveredWorkflow[],
+    { aiModels, memories, toolsets }: typeof initialRegistries,
+    workflowCatalog: ReturnType<typeof createWorkflowCatalog>,
+    mcpOAuth: McpOAuthService | undefined,
+  ) {
+    return {
+      workflows,
+      aiModels,
+      memories,
+      toolsets,
+      mcpOAuth,
+      execution: new WorkflowExecutionService(
+        {
+          ...executionOptions,
+          aiModelRegistryStore: aiModels,
+          toolsetRegistryStore: toolsets,
+          memoryCatalog: memories.catalog(),
+          workflowCatalog,
+          mcpOAuth,
+        },
+        continuationExecutions,
+      ),
+    };
+  }
+  type Snapshot = ReturnType<typeof createSnapshot>;
+  const initialSnapshot = createSnapshot(
+    initialWorkflows,
+    initialRegistries,
+    initialCatalog,
+    initialMcpOAuth,
+  );
+  type RetainedWorkflow = {
+    workflow?: Pick<DiscoveredWorkflow, "flowPath" | "workflow">;
+    execution: WorkflowExecutionService;
+  };
+  const workflowsByReference = new Map<string, RetainedWorkflow>();
+  const retainWorkflows = ({ workflows, execution }: Snapshot) => {
+    for (const workflow of workflows)
+      workflowsByReference.set(workflowReferenceKey(workflow), {
+        workflow,
+        execution,
+      });
+  };
+  retainWorkflows(initialSnapshot);
+  // A queued or suspended run may return long after its generation stops being
+  // current. Keep its catalogs alongside the already-retained workflow.
+  const runtimeForReference = (reference: string) => {
+    const retained = workflowsByReference.get(reference);
+    if (retained) return retained;
+    // Older persisted references cannot recover a vanished generation. Pin
+    // them to the live generation on first use in this process.
+    const { execution, workflows } = reloadCoordinator.snapshot;
+    const parsed = parseWorkflowReferenceKey(reference);
+    const fallback: RetainedWorkflow = {
+      execution,
+      workflow: workflows.find(
+        (workflow) =>
+          workflow.origin.sourceId === parsed?.sourceId &&
+          workflow.manifest.id === parsed.workflowId &&
+          workflow.sourceRelativeFlowPath === parsed.sourceRelativeFlowPath,
+      ),
+    };
+    workflowsByReference.set(reference, fallback);
+    return fallback;
+  };
+  const workflowsRoot = process.cwd();
   const applicationEvents = new ApplicationEventJournal(
     applicationEventStore,
     logger,
@@ -376,11 +452,11 @@ export async function createFaimulusApplication(
       : undefined,
     store: runs,
     eventHub: runEvents,
-    execution,
+    execution: (reference) => runtimeForReference(reference).execution,
     workflowRoot: workflowsRoot,
     workflowResolver: async (reference) => {
-      const workflow = workflowsByReference.get(reference);
-      if (workflow) return workflow;
+      const retained = runtimeForReference(reference);
+      if (retained.workflow) return retained.workflow;
       const parsed = parseWorkflowReferenceKey(reference);
       const source = workspaceSources.find(
         (candidate) => candidate.id === parsed?.sourceId,
@@ -396,10 +472,11 @@ export async function createFaimulusApplication(
         workflowRoot,
         parsed.sourceRelativeFlowPath,
       );
-      return {
+      retained.workflow = {
         flowPath,
         workflow: await loadWorkflow(flowPath, { rootDir: workflowRoot }),
       };
+      return retained.workflow;
     },
     log: logger,
     concurrency:
@@ -423,13 +500,13 @@ export async function createFaimulusApplication(
     applicationEvents,
   });
   const launches = new WorkflowLaunchService(
-    discoveredWorkflows,
-    execution,
+    initialWorkflows,
+    () => reloadCoordinator.snapshot.execution,
     asyncRuns,
     logger,
   );
   const scheduler = new ScheduleService({
-    discoveredWorkflows,
+    discoveredWorkflows: initialWorkflows,
     store: schedules,
     runStore: runs,
     asyncRuns,
@@ -482,12 +559,15 @@ export async function createFaimulusApplication(
     }
     channelClient = new LocalFaimulusClient({
       channelId,
-      workflows: () => discoveredWorkflows,
+      workflows: () => reloadCoordinator.snapshot.workflows,
       asyncRuns,
       runStore: runs,
       channelStore: channels,
       registeredTool: (toolsetName, toolName) =>
-        execution.hasRegisteredTool(toolsetName, toolName),
+        reloadCoordinator.snapshot.execution.hasRegisteredTool(
+          toolsetName,
+          toolName,
+        ),
     });
     channelRuntime = new ChannelRuntime(
       channelDrivers,
@@ -520,47 +600,89 @@ export async function createFaimulusApplication(
   if (channelRuntime) backgroundServices.push(channelRuntime);
   backgroundServices.push(scheduler);
   const resources: ApplicationResource[] = [];
-  if (!options.aiModelRegistryStore) resources.push(() => aiModels.close());
-  if (!options.memoryRegistryStore) resources.push(() => memories.close());
-  if (!options.toolsetRegistryStore) resources.push(() => toolsets.close());
-  if (mcpOAuth) resources.push(() => mcpOAuth!.close());
+  function ownRegistries({
+    aiModels,
+    memories,
+    toolsets,
+  }: typeof initialRegistries) {
+    if (!options.aiModelRegistryStore) resources.push(() => aiModels.close());
+    if (!options.memoryRegistryStore) resources.push(() => memories.close());
+    if (!options.toolsetRegistryStore) resources.push(() => toolsets.close());
+  }
+  ownRegistries(initialRegistries);
   if (defaultStorage) resources.push(() => defaultStorage.close());
+  resources.push(() => reloadCoordinator.snapshot.mcpOAuth?.close());
   const lifecycle = new ApplicationLifecycle(
     backgroundServices,
     resources,
     logger,
   );
 
-  const reloadCoordinator = new WorkspaceReloadCoordinator(
-    { workflows: discoveredWorkflows },
-    async () => ({
-      workflows: (
-        await discoverWorkspaceWorkflows(workspaceSources, {
-          strict: true,
-          onIssue: (issue) => {
-            logger.warn(
-              { directory: issue.directory, cause: issue.cause },
-              issue.message,
-            );
-          },
-        })
-      ).map((workflow) => ({ ...workflow, runtimeSnapshotId: randomUUID() })),
-    }),
-    (candidate) => {
-      workflowCatalog.replace(
-        candidate.workflows
-          .filter((workflow) => workflow.manifest.tool)
-          .map((workflow) => [
-            workflow.manifest.tool!,
-            workflow.workflow,
-            workflow.manifest.permissions?.tools ?? [],
-          ]),
+  const reloadCoordinator = new WorkspaceReloadCoordinator<
+    Snapshot,
+    "workspace"
+  >(
+    initialSnapshot,
+    async (scope, current) => {
+      const { workflows, catalog } = await prepareReloadSection(
+        "workflows",
+        async () => {
+          const discovered = await discoverWorkspaceWorkflows(
+            workspaceSources,
+            {
+              strict: true,
+            },
+          );
+          const runtimeSnapshotId = randomUUID();
+          const workflows = discovered.map((workflow) => ({
+            ...workflow,
+            runtimeSnapshotId,
+          }));
+          return { workflows, catalog: createWorkflowCatalog(workflows) };
+        },
       );
-      for (const workflow of candidate.workflows)
-        workflowsByReference.set(workflowReferenceKey(workflow), workflow);
-      discoveredWorkflows = candidate.workflows;
+      if (scope !== "workspace")
+        return createSnapshot(workflows, current, catalog, current.mcpOAuth);
+
+      const registries = {
+        aiModels: await prepareReloadSection("ai-models", loadAiModels),
+        memories: await prepareReloadSection("memories", () =>
+          loadMemories(
+            current.memories instanceof WorkspaceMemoryRegistryStore
+              ? current.memories
+              : undefined,
+          ),
+        ),
+        toolsets: await prepareReloadSection("toolsets", loadToolsets),
+      };
+      const mcpOAuth = await prepareReloadSection("mcp-credentials", () =>
+        prepareMcpOAuth(registries.toolsets, current.mcpOAuth),
+      );
+      return createSnapshot(workflows, registries, catalog, mcpOAuth);
+    },
+    (candidate) => {
+      const current = reloadCoordinator.snapshot;
+      try {
+        options.beforeWorkflowsReloaded?.(candidate.workflows);
+      } catch (cause) {
+        if (candidate.mcpOAuth !== current.mcpOAuth)
+          candidate.mcpOAuth?.close();
+        throw workspaceReloadError("authorization", cause);
+      }
+      if (
+        candidate.aiModels !== current.aiModels ||
+        candidate.memories !== current.memories ||
+        candidate.toolsets !== current.toolsets
+      )
+        ownRegistries(candidate);
+      retainWorkflows(candidate);
       launches.replaceWorkflows(candidate.workflows);
       scheduler.replaceWorkflows(candidate.workflows);
+      for (let index = discoveryIssues.length - 1; index >= 0; index--)
+        if (discoveryIssues[index].kind === "workflow")
+          discoveryIssues.splice(index, 1);
+    },
+    (candidate) => {
       try {
         options.onWorkflowsReloaded?.(candidate.workflows);
       } catch (error) {
@@ -579,14 +701,18 @@ export async function createFaimulusApplication(
     configuration,
     aiProviders: providers,
     memoryDrivers,
-    execution,
+    get execution() {
+      return reloadCoordinator.snapshot.execution;
+    },
     launches,
     asyncRuns,
     scheduler,
     channelRuntime,
     channelClient,
     channelIntegrations,
-    mcpOAuth,
+    get mcpOAuth() {
+      return reloadCoordinator.snapshot.mcpOAuth;
+    },
     channelId,
     events: {
       runs: runEvents,
@@ -599,11 +725,21 @@ export async function createFaimulusApplication(
       authorization,
       channels,
       leases,
-      aiModels,
-      memories,
-      toolsets,
+      get aiModels() {
+        return reloadCoordinator.snapshot.aiModels;
+      },
+      get memories() {
+        return reloadCoordinator.snapshot.memories;
+      },
+      get toolsets() {
+        return reloadCoordinator.snapshot.toolsets;
+      },
       applicationEvents: applicationEventStore,
       configuration,
+    },
+    workspace: {
+      reload: async () =>
+        (await reloadCoordinator.reload("workspace")).workflows,
     },
     workflows: {
       list: () => reloadCoordinator.snapshot.workflows,
@@ -642,9 +778,41 @@ export async function createFaimulusApplication(
         asyncRuns.resolveInteractionRequest(id, response),
     },
     start: () => lifecycle.start(),
-    close: () => lifecycle.close(),
+    close: async () => {
+      await reloadCoordinator.close();
+      await lifecycle.close();
+    },
   };
   return application;
+}
+
+async function prepareReloadSection<T>(
+  section: Parameters<typeof workspaceReloadError>[0],
+  prepare: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await prepare();
+  } catch (cause) {
+    throw workspaceReloadError(section, cause);
+  }
+}
+
+function workspaceReloadError(
+  section:
+    | "workflows"
+    | "ai-models"
+    | "memories"
+    | "toolsets"
+    | "mcp-credentials"
+    | "authorization",
+  cause: unknown,
+): FaimulusError {
+  return new FaimulusError(
+    "WORKSPACE_RELOAD_FAILED",
+    "Workspace reload failed; the active configuration was not changed.",
+    "configuration",
+    { cause, details: { section } },
+  );
 }
 
 async function loadDriversFromSources(

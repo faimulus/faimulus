@@ -1,4 +1,5 @@
 import Ajv from "ajv";
+import { isDeepStrictEqual } from "node:util";
 import { MemoryCatalog } from "../../memory/catalog";
 import type { MemoryDriverRegistry } from "../../memory/driver";
 import type { Memory } from "@faimulus/driver-sdk";
@@ -16,6 +17,13 @@ interface MemoryConfiguration {
   config: Record<string, unknown>;
 }
 
+interface LoadedMemory {
+  driver: ReturnType<MemoryDriverRegistry["get"]>;
+  workspaceRoot: string;
+  config: Record<string, unknown>;
+  memory: Memory;
+}
+
 const NAME_PATTERN = /^[a-z][a-z0-9_-]{0,62}$/;
 
 /** Persists and retrieves workspace memory registry data. */
@@ -23,6 +31,7 @@ export class WorkspaceMemoryRegistryStore implements MemoryRegistryStore {
   private constructor(
     private readonly records: readonly MemoryRecord[],
     private readonly memoryCatalog: MemoryCatalog,
+    private readonly instances: ReadonlyMap<string, LoadedMemory>,
   ) {}
 
   /** Performs the load operation for the workspace memory registry store. */
@@ -30,6 +39,7 @@ export class WorkspaceMemoryRegistryStore implements MemoryRegistryStore {
     workspaceSources: readonly WorkspaceSource[],
     drivers: MemoryDriverRegistry,
     environment: Environment = {},
+    previous?: WorkspaceMemoryRegistryStore,
   ): Promise<WorkspaceMemoryRegistryStore> {
     const filename = "memories.yaml";
     const configurationEntries = await loadWorkspaceCollection(
@@ -44,16 +54,16 @@ export class WorkspaceMemoryRegistryStore implements MemoryRegistryStore {
     );
     const ajv = new Ajv({ allErrors: true, strict: false, useDefaults: true });
     const records: MemoryRecord[] = [];
-    const entries: Array<readonly [string, Memory]> = [];
+    const instances = new Map<string, LoadedMemory>();
     for (const [name, configuration] of configurations) {
-      let definition;
+      let driver;
       try {
-        definition = drivers.get(configuration.type);
+        driver = drivers.get(configuration.type);
       } catch (error) {
         invalid(filename, `$.memories.${name}.type`, errorMessage(error));
       }
       const effectiveConfig = structuredClone(configuration.config);
-      const validate = ajv.compile(definition!.configSchema);
+      const validate = ajv.compile(driver.configSchema);
       if (!validate(effectiveConfig))
         invalid(
           filename,
@@ -61,36 +71,52 @@ export class WorkspaceMemoryRegistryStore implements MemoryRegistryStore {
           ajv.errorsText(validate.errors, { dataVar: "config" }),
         );
       let memory: Memory;
+      const workspaceRoot = configurationEntries.get(name)!.source.path;
+      const existing = previous?.instances.get(name);
       try {
-        const source = configurationEntries.get(name)!.source;
-        memory = await definition!.createMemory(effectiveConfig, {
-          workspaceRoot: source.path,
-        });
-        if (memory.kind !== definition!.kind)
+        // An unchanged memory may hold process-local state. Reuse its
+        // instance rather than reopening it on unrelated workspace edits.
+        memory =
+          existing?.driver === driver &&
+          existing.workspaceRoot === workspaceRoot &&
+          isDeepStrictEqual(existing.config, effectiveConfig)
+            ? existing.memory
+            : await driver.createMemory(structuredClone(effectiveConfig), {
+                workspaceRoot,
+              });
+        if (memory.kind !== driver.kind)
           throw new Error(
-            `Driver returned ${memory.kind} memory instead of ${definition!.kind}`,
+            `Driver returned ${memory.kind} memory instead of ${driver.kind}`,
           );
       } catch (error) {
         throw new Error(
           `Unable to initialize workspace memory '${name}': ${redactConfigurationValues(errorMessage(error), effectiveConfig)}`,
         );
       }
-      entries.push([name, memory]);
+      instances.set(name, {
+        driver,
+        workspaceRoot,
+        config: effectiveConfig,
+        memory,
+      });
       records.push({
         name,
-        type: definition!.type,
-        kind: definition!.kind,
-        supportedScopes: [...definition!.supportedScopes],
+        type: driver.type,
+        kind: driver.kind,
+        supportedScopes: [...driver.supportedScopes],
         ...(configuration.description
           ? { description: configuration.description }
           : {}),
-        config: publicConfig(effectiveConfig, definition!.configSchema),
+        config: publicConfig(effectiveConfig, driver.configSchema),
         origin: configurationEntries.get(name)!.origin,
       });
     }
     return new WorkspaceMemoryRegistryStore(
       records,
-      new MemoryCatalog(entries),
+      new MemoryCatalog(
+        [...instances].map(([name, { memory }]) => [name, memory]),
+      ),
+      instances,
     );
   }
 

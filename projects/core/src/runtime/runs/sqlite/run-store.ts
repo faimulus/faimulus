@@ -63,8 +63,12 @@ export class SqliteRunStore implements RunStore, WorkflowCheckpointStore {
   /** Finds active runs for a durable workflow reference. */
   findActiveByWorkflowReference(
     workflowReference: string,
+    includeSnapshots?: boolean,
   ): Promise<AsyncRunRecord[]> {
-    return this.runs.findActiveByWorkflowReference(workflowReference);
+    return this.runs.findActiveByWorkflowReference(
+      workflowReference,
+      includeSnapshots,
+    );
   }
 
   /** Finds terminal runs for all runtime snapshots of a workflow. */

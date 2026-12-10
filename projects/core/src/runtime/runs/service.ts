@@ -49,7 +49,9 @@ export interface AsyncRunServiceOptions {
   ) => readonly { id: string; tool: string }[];
   store: RunStore;
   eventHub: RunEventPublisher;
-  execution: WorkflowExecutionService;
+  execution:
+    | WorkflowExecutionService
+    | ((reference: string) => WorkflowExecutionService);
   workflowRoot: string;
   workflowResolver?: (
     reference: string,
@@ -69,6 +71,11 @@ export interface AsyncRunServiceOptions {
 
 /** Coordinates the async run lifecycle and operations. */
 export class AsyncRunService {
+  private executionFor(reference: string): WorkflowExecutionService {
+    const execution = this.options.execution;
+    return typeof execution === "function" ? execution(reference) : execution;
+  }
+
   private channelPermissionFilter(run: AsyncRunRecord) {
     const prefix = "channel-shared:";
     const instanceId = run.channelInstanceId;
@@ -400,7 +407,7 @@ export class AsyncRunService {
       const filterPermissions = this.channelPermissionFilter(claimed.run);
       let result: WorkflowRunResult;
       try {
-        result = await this.options.execution.resume(
+        result = await this.executionFor(claimed.run.workflowReference).resume(
           id,
           normalizedResponse,
           {
@@ -574,6 +581,7 @@ export class AsyncRunService {
     // Dispatcher calls this once a queued run is claimed and capacity is held.
     // This method handles lifecycle/event choreography around execution, while
     // WorkflowExecutionService provides the runtime execution options.
+    const execution = this.executionFor(run.workflowReference);
     const discovered = await this.options.workflowResolver?.(
       run.workflowReference,
     );
@@ -623,7 +631,7 @@ export class AsyncRunService {
     const permissions = filterPermissions?.(run.permissions) ?? run.permissions;
     let result: WorkflowRunResult;
     try {
-      result = await this.options.execution.withCatalog(
+      result = await execution.withCatalog(
         async (
           catalog,
           remoteToolsets,
@@ -631,7 +639,7 @@ export class AsyncRunService {
           remoteModels,
           toolPolicies,
         ) => {
-          const base = await this.options.execution.baseOptions(
+          const base = await execution.baseOptions(
             log,
             workflow,
             catalog,

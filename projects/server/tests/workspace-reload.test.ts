@@ -1,0 +1,202 @@
+import { randomBytes } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { AiProviderRegistry, MemoryDriverRegistry } from "@faimulus/core";
+import { expect, it } from "vitest";
+import { buildApp } from "./test-app";
+
+it("publishes only validated workspace generations and activates the first credential toolsets", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "faimulus-reload-"));
+  const workflow = path.join(root, "workflows", "echo");
+  const config = path.join(root, "config");
+  try {
+    await Promise.all([
+      fs.mkdir(workflow, { recursive: true }),
+      fs.mkdir(config),
+    ]);
+    const app = await buildApp({
+      workspaceRoot: root,
+      runDataDir: root,
+      applicationApiKey: "reload-test-key",
+      trustedIdentityHeader: "x-test-user",
+      mcpOAuthDatabaseFile: ":memory:",
+      mcpOAuthEncryptionKey: randomBytes(32).toString("base64"),
+      mcpOAuthRedirectUri: "https://example.test/api/oauth/callback",
+      aiProviderRegistry: new AiProviderRegistry([
+        {
+          type: "test",
+          displayName: "Test provider",
+          configSchema: { type: "object" },
+          async createModel() {
+            return { execute: async () => "test" };
+          },
+        },
+      ]),
+      memoryDriverRegistry: new MemoryDriverRegistry([
+        {
+          type: "test",
+          displayName: "Test file",
+          kind: "file",
+          supportedScopes: ["named"],
+          configSchema: { type: "object" },
+          async createMemory() {
+            return {
+              kind: "file",
+              readonly: true,
+              async read() {
+                return "new content";
+              },
+              async write() {},
+            };
+          },
+        },
+      ]),
+    });
+    try {
+      const url = "/api/workspace/reload";
+      const headers = { authorization: "Bearer reload-test-key" };
+      const identity = { "x-test-user": "reader" };
+      const reload = () => app.inject({ method: "POST", url, headers });
+      expect(
+        (await app.inject({ method: "POST", url, headers: identity }))
+          .statusCode,
+      ).toBe(401);
+
+      await Promise.all([
+        fs.writeFile(
+          path.join(workflow, "manifest.yaml"),
+          `schemaVersion: 1
+id: echo
+name: Echo
+description: Return memory content.
+flow: flow.yaml
+`,
+        ),
+        fs.writeFile(
+          path.join(workflow, "flow.yaml"),
+          `start: read
+nodes:
+  - id: read
+    type: memory-file-read
+    input: { memory: { value: document } }
+connections: []
+`,
+        ),
+        fs.writeFile(
+          path.join(config, "memories.yaml"),
+          "version: 1\nmemories:\n  document: { type: test, config: {} }\n",
+        ),
+        fs.writeFile(
+          path.join(config, "providers.yaml"),
+          "version: 1\nproviders:\n  local: { type: test, config: {} }\n",
+        ),
+        fs.writeFile(
+          path.join(config, "models.yaml"),
+          "version: 1\nmodels:\n  general: { provider: local, config: {} }\n",
+        ),
+        fs.writeFile(
+          path.join(config, "toolsets.yaml"),
+          "version: 1\ntoolsets: [secret-fixture]\n",
+        ),
+      ]);
+
+      const rejected = await reload();
+      expect(rejected.statusCode).toBe(503);
+      expect(rejected.json()).toMatchObject({
+        error: {
+          code: "WORKSPACE_RELOAD_FAILED",
+          details: { section: "toolsets" },
+        },
+      });
+      expect(rejected.body).not.toContain("secret-fixture");
+      for (const route of [
+        "/api/workflows",
+        "/api/ai/models",
+        "/api/memories",
+        "/api/toolsets",
+      ])
+        expect((await app.inject(route)).json()).toEqual([]);
+
+      const workflowsOnly = await app.inject({
+        method: "POST",
+        url: "/api/workflows/reload",
+        headers: identity,
+      });
+      expect(workflowsOnly.statusCode).toBe(200);
+      expect(workflowsOnly.json()).toMatchObject({ count: 1 });
+      expect((await app.inject("/api/memories")).json()).toEqual([]);
+
+      await fs.writeFile(
+        path.join(config, "toolsets.yaml"),
+        `version: 1
+toolsets:
+  files:
+    label: Files
+    enabled: true
+    provider:
+      type: mcp-streamable-http
+      endpointUrl: https://example.test/files
+      auth: { type: bearer, scope: user }
+    policies: { list: deny }
+  calendar:
+    label: Calendar
+    enabled: true
+    provider:
+      type: mcp-streamable-http
+      endpointUrl: https://example.test/calendar
+      auth: { type: oauth2, dynamicClientRegistration: true }
+    policies: {}
+`,
+      );
+      const reloaded = await reload();
+      expect(reloaded.statusCode, reloaded.body).toBe(200);
+      expect(reloaded.json()).toEqual({ status: "reloaded", workflowCount: 1 });
+      expect((await app.inject("/api/ai/models")).json()).toMatchObject([
+        { role: "general", provider: "local" },
+      ]);
+      expect(
+        (await app.inject("/api/memories/document/content")).json(),
+      ).toMatchObject({
+        content: "new content",
+      });
+      const run = await app.inject({
+        method: "POST",
+        url: "/api/runs",
+        payload: { workflowId: "echo" },
+      });
+      expect(run.statusCode).toBe(200);
+      expect(run.json()).toMatchObject({
+        finalEnvelope: { output: "new content" },
+      });
+
+      const bearerUrl = "/api/toolsets/files/connection";
+      const saved = await app.inject({
+        method: "PUT",
+        url: bearerUrl,
+        headers: identity,
+        payload: { token: "fixture-token" },
+      });
+      expect(saved.json()).toEqual({ connected: true });
+      const oauthStatus = await app.inject({
+        method: "GET",
+        url: "/api/toolsets/calendar/oauth/connection",
+        headers: identity,
+      });
+      expect(oauthStatus.json()).toEqual({ connected: false });
+
+      await fs.rm(path.join(config, "models.yaml"));
+      expect((await reload()).statusCode).toBe(200);
+      expect((await app.inject("/api/ai/models")).json()).toEqual([]);
+      expect(
+        (await app.inject({ url: bearerUrl, headers: identity })).json(),
+      ).toEqual({
+        connected: true,
+      });
+    } finally {
+      await app.close();
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

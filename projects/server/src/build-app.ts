@@ -40,6 +40,7 @@ import { registerAuthorizationRoutes } from "./runtime/authorization/routes";
 import { registerMemoryRoutes } from "./routes/memory";
 import { registerWorkflowRoutes } from "./routes/workflows";
 import { registerWorkflowCatalogRoutes } from "./routes/workflow-catalog";
+import { registerWorkspaceRoutes } from "./routes/workspace";
 
 export type { BuildAppOptions, ServerHttpOptions } from "./config";
 
@@ -103,7 +104,7 @@ export async function buildApp(
     configDatabaseFile:
       options.configDatabaseFile ?? (inMemory ? ":memory:" : undefined),
     apiKeys: configuredApiKeys,
-    onWorkflowsReloaded: (workflows) => {
+    beforeWorkflowsReloaded: (workflows) => {
       reloadGrantUpdater.current?.(workflows);
     },
     logger: bufferedLogger(),
@@ -134,9 +135,7 @@ export async function buildApp(
   for (const issue of driverIssues) logWorkspaceDriverIssue(app, issue);
 
   const runStore = sharedApplication.stores.runs;
-  const toolsetRegistryStore = sharedApplication.stores.toolsets;
   const aiProviderRegistry = sharedApplication.aiProviders;
-  const aiModelRegistryStore = sharedApplication.stores.aiModels;
   const authorizationStore = sharedApplication.stores.authorization;
   reloadGrantUpdater.current = (workflows) => {
     const grants = allCapabilityGrants(workflows);
@@ -147,7 +146,6 @@ export async function buildApp(
   for (const apiKey of configuredApiKeys)
     authorizationStore.setGrants(apiKey.principalId, fullAccessGrants);
   const memoryDriverRegistry = sharedApplication.memoryDrivers;
-  const memoryRegistryStore = sharedApplication.stores.memories;
   const eventHub = new RunEventHub(
     runStore,
     sharedApplication.events.runs,
@@ -182,7 +180,6 @@ export async function buildApp(
   );
   applicationEvents.attach(app.server);
 
-  const execution = sharedApplication.execution;
   const authorizationTokens = new LaunchAuthorizationTokens();
   const channelIntegrations = sharedApplication.channelIntegrations;
   const asyncRuns = sharedApplication.asyncRuns;
@@ -254,17 +251,29 @@ export async function buildApp(
       permissionAdminKey: config.channelPermissionAdminKey,
     });
   }
-  registerToolsetRoutes(app, toolsetRegistryStore, {
-    oauth: sharedApplication.mcpOAuth,
+  registerToolsetRoutes(app, () => sharedApplication.stores.toolsets, {
+    get oauth() {
+      return sharedApplication.mcpOAuth;
+    },
     trustedIdentityHeader: config.trustedIdentityHeader,
   });
   registerAuthorizationRoutes(app, authorizationStore);
-  registerAiModelRoutes(app, aiProviderRegistry, aiModelRegistryStore);
-  registerMemoryRoutes(app, memoryDriverRegistry, memoryRegistryStore);
+  registerAiModelRoutes(
+    app,
+    aiProviderRegistry,
+    () => sharedApplication.stores.aiModels,
+  );
+  registerMemoryRoutes(
+    app,
+    memoryDriverRegistry,
+    () => sharedApplication.stores.memories,
+  );
   registerRunRoutes(app, {
     store: runStore,
     asyncRuns,
-    execution,
+    get execution() {
+      return sharedApplication.execution;
+    },
     workflows: discoveredWorkflows,
     trustedIdentityHeader: config.trustedIdentityHeader,
     authorizationTokens,
@@ -300,6 +309,7 @@ export async function buildApp(
     authorizationStore,
     trustedIdentityHeader: config.trustedIdentityHeader,
   });
+  registerWorkspaceRoutes(app, sharedApplication);
   return app;
 }
 

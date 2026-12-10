@@ -10,7 +10,7 @@ import { errorBody } from "../http/errors";
 export function registerMemoryRoutes(
   app: FastifyInstance,
   drivers: MemoryDriverRegistry,
-  store: MemoryRegistryStore,
+  store: () => MemoryRegistryStore,
 ): void {
   app.get("/api/memory/drivers", async () =>
     drivers.values().map((definition) => ({
@@ -23,14 +23,14 @@ export function registerMemoryRoutes(
     })),
   );
 
-  app.get("/api/memories", async () => store.list());
+  app.get("/api/memories", async () => store().list());
 
   app.get<{ Params: { name: string } }>(
     "/api/memories/:name/content",
     async (request, reply) => {
       let memory;
       try {
-        memory = store.catalog().get(request.params.name);
+        memory = store().catalog().get(request.params.name);
       } catch (error) {
         throw new FaimulusError(
           "MEMORY_NOT_FOUND",

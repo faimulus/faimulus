@@ -131,7 +131,7 @@ Resolution is relative to `flow.yaml`; absolute paths and traversal outside the 
 
 ## Discovery lifecycle
 
-Packages are scanned on server startup. Additions and edits take effect after restart.
+Packages are scanned on server startup. To apply additions and edits without restarting, call `POST /api/workflows/reload`. Use `POST /api/workspace/reload` with the application API key when the changes also include models, memories, or toolsets.
 
 In lenient discovery mode, startup continues when a package is invalid (for example missing `manifest.yaml`, invalid manifest schema, unresolved workflow dependency, or dependency cycle). The server logs one warning per skipped package with directory and error context.
 

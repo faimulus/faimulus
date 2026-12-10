@@ -80,6 +80,7 @@ export function registerWorkflowCatalogRoutes(
       if (!workflow) return reply.status(404).send(notFound());
       const runs = await runStore.findActiveByWorkflowReference(
         workflowReferenceKey(workflow),
+        true,
       );
       return runs.map(publicRun);
     },

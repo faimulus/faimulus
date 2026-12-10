@@ -158,6 +158,7 @@ export interface RunStore {
   findBySourceKey(sourceKey: string): Promise<AsyncRunRecord | undefined>;
   findActiveByWorkflowReference(
     workflowReference: string,
+    includeSnapshots?: boolean,
   ): Promise<AsyncRunRecord[]>;
   findTerminalByWorkflowReferencePrefix(
     workflowReferencePrefix: string,

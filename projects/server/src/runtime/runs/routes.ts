@@ -85,7 +85,7 @@ export function registerRunRoutes(
   app: FastifyInstance,
   dependencies: RunRouteDependencies,
 ): void {
-  const { store, asyncRuns, execution } = dependencies;
+  const { store, asyncRuns } = dependencies;
 
   app.get<{ Params: { id: string } }>(
     "/api/workflows/:id/authorization/preview",
@@ -452,7 +452,7 @@ export function registerRunRoutes(
             .send(errorBody("WORKFLOW_NOT_FOUND", "Workflow was not found."));
         const permissions = discovered.manifest.permissions?.tools ?? [];
         logWorkflowStart(request.log, discovered.flowPath, discovered.workflow);
-        const result = await execution.run(
+        const result = await dependencies.execution.run(
           discovered.workflow,
           request.body.input === undefined ? {} : request.body.input,
           request.log,

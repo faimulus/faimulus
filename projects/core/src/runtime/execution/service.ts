@@ -416,7 +416,13 @@ export interface WorkflowExecutionServiceOptions {
 
 /** Coordinates the workflow execution lifecycle and operations. */
 export class WorkflowExecutionService {
-  constructor(private readonly dependencies: WorkflowExecutionServiceOptions) {}
+  constructor(
+    private readonly dependencies: WorkflowExecutionServiceOptions,
+    private readonly continuationExecutions?: Map<
+      string,
+      WorkflowExecutionService
+    >,
+  ) {}
 
   /** Resolves an exact tool name without borrowing a user's credentials. */
   async hasRegisteredTool(
@@ -600,7 +606,7 @@ export class WorkflowExecutionService {
     sessionId?: string,
     signal?: AbortSignal,
   ): Promise<WorkflowRunResult> {
-    return this.withCatalog(
+    const result = await this.withCatalog(
       async (
         catalog,
         remoteToolsets,
@@ -630,6 +636,12 @@ export class WorkflowExecutionService {
         ),
       { permissions, authorization, signal, logger: log },
     );
+    if (result.finalEnvelope.status === "suspended")
+      this.continuationExecutions?.set(
+        result.finalEnvelope.continuationId,
+        this,
+      );
+    return result;
   }
 
   /** Performs the resume operation for the workflow execution service. */
@@ -646,8 +658,14 @@ export class WorkflowExecutionService {
       | "filterPermissions"
     > = {},
     context: ExecutionToolsetCatalogContext = {},
-  ) {
-    return this.withCatalog(
+  ): Promise<WorkflowRunResult> {
+    // Recorded runs choose their snapshot by workflow reference. Direct calls
+    // only have the continuation ID, so track their execution separately.
+    const pinned = this.continuationExecutions?.get(continuationId);
+    if (pinned && pinned !== this)
+      return pinned.resume(continuationId, input, options, context);
+
+    const result = await this.withCatalog(
       (catalog, _remoteToolsets, modelCatalog, _remoteModels, toolPolicies) =>
         resumeWorkflow(continuationId, input, {
           modelCatalog,
@@ -663,5 +681,14 @@ export class WorkflowExecutionService {
         }),
       context,
     );
+    if (pinned) {
+      this.continuationExecutions?.delete(continuationId);
+      if (result.finalEnvelope.status === "suspended")
+        this.continuationExecutions?.set(
+          result.finalEnvelope.continuationId,
+          this,
+        );
+    }
+    return result;
   }
 }

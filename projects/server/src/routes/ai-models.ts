@@ -5,7 +5,7 @@ import type { AiModelRegistryStore, AiProviderRegistry } from "@faimulus/core";
 export function registerAiModelRoutes(
   app: FastifyInstance,
   providers: AiProviderRegistry,
-  store: AiModelRegistryStore,
+  store: () => AiModelRegistryStore,
 ): void {
   app.get("/api/ai/providers", async () =>
     providers
@@ -17,5 +17,5 @@ export function registerAiModelRoutes(
         ...("origin" in definition ? { origin: definition.origin } : {}),
       })),
   );
-  app.get("/api/ai/models", async () => store.list());
+  app.get("/api/ai/models", async () => store().list());
 }

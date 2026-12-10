@@ -131,7 +131,9 @@ npm run dev:docs
 
 Workflow packages are discovered from every configured `WORKSPACE_SOURCES` directory during server startup. Higher-priority definitions override lower-priority definitions with the same ID. Discovery is strict by default, so invalid packages or drivers stop startup. Set `WORKSPACE_DISCOVERY_MODE=degraded` to start with healthy packages while exposing skipped items through `/ready`.
 
-Applications can reload workflows at runtime with `application.workflows.reload()`. The server also provides `POST /api/workflows/reload`, authenticated with an API key or trusted proxy identity. A reload takes effect only after successful discovery and validation; failed reloads leave the active workflow set unchanged. Runs already in progress or suspended keep their workflow snapshot for the lifetime of the process. Driver and model, memory, and toolset configuration still load at startup.
+Use `application.workspace.reload()` or `POST /api/workspace/reload` to apply workflow, provider, model, memory, and toolset configuration changes together. The endpoint requires `Authorization: Bearer <APPLICATION_API_KEY>` and reads the configured workspace sources; it does not accept uploads. If any part fails to load, the active configuration stays unchanged. Queued, running, and suspended runs keep their original workflow and catalogs for the lifetime of the process. Reload changes memory definitions, not their data.
+
+For workflow-only changes, `application.workflows.reload()` and `POST /api/workflows/reload` (API key or trusted proxy identity) continue to work without rereading the configuration files. Changes to driver code, workspace sources, or process environment still require a restart. Adding credentialed toolsets at runtime requires the applicable MCP encryption key and OAuth redirect settings to already be configured.
 
 ## Security
 

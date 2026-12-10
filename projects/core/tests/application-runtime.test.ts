@@ -13,9 +13,11 @@ import { createFaimulusApplication } from "../src/application";
 import {
   AiModelCatalog,
   InMemoryWorkflowCheckpointStore,
+  MemoryDriverRegistry,
   SqliteChannelStore,
   SqliteRunStore,
   ToolsetCatalog,
+  workflowReferenceKey,
 } from "../src";
 
 const source = (sourcePath: string) => ({
@@ -180,6 +182,168 @@ describe("complete core application runtime", () => {
         "echo",
       ]);
       expect(app.launches.get("added").manifest.id).toBe("added");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("keeps memory and child workflow versions for queued and suspended runs across both reloads", async () => {
+    const root = await workspace();
+    const childDirectory = path.join(root, "workflows", "read-memory");
+    const memoryFile = path.join(root, "config", "memories.yaml");
+    const memoryConfig = (content: string) => `version: 1
+memories:
+  document: { type: test, config: { content: "${content}" } }
+`;
+    const childFlow = (prefix: string) => `start: read
+nodes:
+  - id: read
+    type: memory-file-read
+    input: { memory: { value: document } }
+  - id: format
+    type: script
+    input: { content: { expr: nodes.read.output } }
+    script:
+      source:
+        content: "export async function main(content) { return '${prefix}:' + content; }"
+connections:
+  - { from: read, to: format }
+`;
+    await fs.mkdir(childDirectory);
+    await Promise.all([
+      fs.writeFile(memoryFile, memoryConfig("old-memory")),
+      fs.writeFile(
+        path.join(childDirectory, "manifest.yaml"),
+        `schemaVersion: 1
+id: read-memory
+name: Read memory
+description: Read a configured memory.
+flow: flow.yaml
+tool: { name: read-memory, description: Read a memory, inputSchema: { type: object } }
+`,
+      ),
+      fs.writeFile(
+        path.join(childDirectory, "flow.yaml"),
+        childFlow("old-child"),
+      ),
+      fs.writeFile(
+        path.join(root, "workflows", "echo", "flow.yaml"),
+        `start: ask
+nodes:
+  - id: ask
+    type: interaction-input
+    input: { prompt: { value: Continue? } }
+  - { id: child, type: workflow, workflow: read-memory }
+connections:
+  - { from: ask, to: child }
+`,
+      ),
+    ]);
+
+    const app = await createFaimulusApplication({
+      workspaceSources: [source(root)],
+      runDatabaseFile: ":memory:",
+      configDatabaseFile: ":memory:",
+      memoryDriverRegistry: new MemoryDriverRegistry([
+        {
+          type: "test",
+          displayName: "Test file",
+          kind: "file",
+          supportedScopes: ["named"],
+          configSchema: {
+            type: "object",
+            properties: { content: { type: "string" } },
+          },
+          async createMemory(config) {
+            return {
+              kind: "file",
+              readonly: true,
+              async read() {
+                return (config as { content: string }).content;
+              },
+              async write() {},
+            };
+          },
+        },
+      ]),
+    });
+    try {
+      const { finalEnvelope: direct } = await app.workflows.run("echo", {});
+      if (direct.status !== "suspended")
+        throw new Error("Expected direct execution to suspend");
+      await app.workflows.reload();
+
+      const suspended = await app.launches.executeRecorded(
+        "echo",
+        {},
+        {
+          requestId: "suspended",
+        },
+      );
+      expect(suspended.status).toBe("suspended");
+      const queued = await app.stores.runs.enqueue({
+        workflowReference: workflowReferenceKey(
+          app.workflows.get("read-memory"),
+        ),
+        requestId: "queued",
+        input: {},
+      });
+      expect(queued.status).toBe("queued");
+
+      await Promise.all([
+        fs.writeFile(memoryFile, memoryConfig("new-memory")),
+        fs.writeFile(
+          path.join(childDirectory, "flow.yaml"),
+          childFlow("new-child"),
+        ),
+      ]);
+      const full = app.workspace.reload();
+      const workflowsOnly = app.workflows.reload();
+      const [fullWorkflows, refreshedWorkflows] = await Promise.all([
+        full,
+        workflowsOnly,
+      ]);
+      expect(refreshedWorkflows[0].runtimeSnapshotId).not.toBe(
+        fullWorkflows[0].runtimeSnapshotId,
+      );
+      expect(
+        (await app.workflows.run("read-memory", {})).finalEnvelope,
+      ).toMatchObject({ status: "success", output: "new-child:new-memory" });
+      const currentMemory = app.stores.memories.catalog().get("document");
+      await app.workspace.reload();
+      expect(app.stores.memories.catalog().get("document")).toBe(currentMemory);
+      expect(
+        await app.stores.runs.findActiveByWorkflowReference(
+          workflowReferenceKey(app.workflows.get("echo")),
+          true,
+        ),
+      ).toMatchObject([{ id: suspended.id }]);
+      expect(
+        (await app.execution.resume(direct.continuationId, "yes"))
+          .finalEnvelope,
+      ).toMatchObject({ status: "success", output: "old-child:old-memory" });
+
+      const expectOriginalResult = async (run: {
+        id: string;
+        requestId: string;
+      }) => {
+        const find = () => app.stores.runs.find(run.id);
+        await expect
+          .poll(async () => (await find())?.status)
+          .toMatch(/success|failure/);
+        const finished = await find();
+        expect(
+          finished,
+          `${run.requestId}: ${JSON.stringify(finished?.error)}`,
+        ).toMatchObject({
+          status: "success",
+          result: { finalEnvelope: { output: "old-child:old-memory" } },
+        });
+      };
+      await app.start();
+      await expectOriginalResult(queued);
+      await app.interactions.respond(suspended.continuationId!, "yes");
+      await expectOriginalResult(suspended);
     } finally {
       await app.close();
     }
