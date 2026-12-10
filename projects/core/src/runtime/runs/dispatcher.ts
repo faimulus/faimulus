@@ -41,6 +41,7 @@ export interface AsyncDispatcherOptions {
     slot: AsyncExecutionSlot,
   ): Promise<AsyncRunExecution>;
   concurrency?: number;
+  ownedOnly?: boolean;
   callbackAllowedHosts?: readonly string[];
   callbackSecret?: string;
   callbackSecretForRun?: (run: AsyncRunRecord) => string | undefined;
@@ -289,7 +290,7 @@ export class AsyncDispatcher {
         this.slotHolders.size < this.concurrency() &&
         this.slotWaiters.length === 0
       ) {
-        const run = await this.options.store.claimNext();
+        const run = await this.options.store.claimNext(this.options.ownedOnly);
         if (!run) break;
         this.log.debug(
           { asyncRunId: run.id, workflowReference: run.workflowReference },
@@ -389,17 +390,21 @@ export class AsyncDispatcher {
     const runs = await this.options.store.dueCallbacks(
       new Date().toISOString(),
       10,
+      this.options.ownedOnly,
     );
-    for (const run of runs) await this.deliverCallback(run);
+    for (const run of runs)
+      if (!this.options.ownedOnly || run.owner) await this.deliverCallback(run);
   }
 
   private async deliverInteractionRequests(): Promise<void> {
     const requests = await this.options.store.dueInteractionRequestDeliveries(
       new Date().toISOString(),
       10,
+      this.options.ownedOnly,
     );
     for (const request of requests)
-      await this.deliverInteractionRequest(request);
+      if (!this.options.ownedOnly || request.run.owner)
+        await this.deliverInteractionRequest(request);
   }
 
   private async deliverInteractionRequest(

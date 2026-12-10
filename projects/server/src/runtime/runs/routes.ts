@@ -12,6 +12,7 @@ import {
   WorkflowExecutionService,
   launchAuthorization,
   entitledCapabilities,
+  ownsResource,
   type CapabilityGrant,
   type AuthorizationStore,
   type DiscoveredWorkflow,
@@ -21,7 +22,7 @@ import {
 } from "@faimulus/core";
 import type { FastifyInstance } from "fastify";
 import { errorBody } from "../../http/errors";
-import { trustedProxyPrincipal } from "../authorization/http";
+import type { IdentityHeaders, ResourceAccess } from "../authorization/access";
 import { LaunchAuthorizationTokens } from "../authorization/tokens";
 import { exportRun } from "./export";
 import { workflowGraphDescriptor } from "../../communication/webhooks/descriptors";
@@ -75,7 +76,7 @@ export interface RunRouteDependencies {
   asyncRuns: AsyncRunService;
   execution: WorkflowExecutionService;
   workflows: () => readonly DiscoveredWorkflow[];
-  trustedIdentityHeader?: string;
+  access: ResourceAccess;
   authorizationTokens: LaunchAuthorizationTokens;
   authorizationStore: AuthorizationStore;
 }
@@ -86,6 +87,11 @@ export function registerRunRoutes(
   dependencies: RunRouteDependencies,
 ): void {
   const { store, asyncRuns } = dependencies;
+  const ownedRun = async (id: string, headers: IdentityHeaders) => {
+    const viewer = dependencies.access.viewer(headers);
+    const run = await store.find(id);
+    return ownsResource(viewer, run) ? run : undefined;
+  };
 
   app.get<{ Params: { id: string } }>(
     "/api/workflows/:id/authorization/preview",
@@ -97,14 +103,13 @@ export function registerRunRoutes(
         return reply
           .status(404)
           .send(errorBody("WORKFLOW_NOT_FOUND", "Workflow was not found."));
-      const principal = trustedProxyPrincipal(
-        request.headers,
-        dependencies.trustedIdentityHeader,
-      );
+      const principal = dependencies.access.principal(request.headers);
       const capabilities = principal
         ? entitledCapabilities(
             workflow.manifest.permissions?.tools ?? [],
-            dependencies.authorizationStore.grants(principal.id),
+            dependencies.authorizationStore.grants(
+              dependencies.access.grantsKey(principal),
+            ),
           )
         : [];
       return {
@@ -140,10 +145,7 @@ export function registerRunRoutes(
         return reply
           .status(404)
           .send(errorBody("WORKFLOW_NOT_FOUND", "Workflow was not found."));
-      const principal = trustedProxyPrincipal(
-        request.headers,
-        dependencies.trustedIdentityHeader,
-      );
+      const principal = dependencies.access.principal(request.headers);
       if (!principal)
         return reply
           .status(401)
@@ -153,7 +155,9 @@ export function registerRunRoutes(
               "Authenticated consent requires a trusted proxy identity.",
             ),
           );
-      const entitlements = dependencies.authorizationStore.grants(principal.id);
+      const entitlements = dependencies.authorizationStore.grants(
+        dependencies.access.grantsKey(principal),
+      );
       const entitledIds = new Set(
         entitlements.map(({ capabilityId }: CapabilityGrant) => capabilityId),
       );
@@ -168,7 +172,7 @@ export function registerRunRoutes(
           );
       return dependencies.authorizationTokens.issue({
         workflowId: workflow.manifest.id,
-        principalId: principal.id,
+        principal,
         capabilities: entitledCapabilities(
           workflow.manifest.permissions?.tools ?? [],
           entitlements,
@@ -184,15 +188,12 @@ export function registerRunRoutes(
     capabilities: readonly import("@faimulus/core").WorkflowCapability[],
     token?: string,
   ) => {
-    const principal = trustedProxyPrincipal(
-      request.headers,
-      dependencies.trustedIdentityHeader,
-    );
+    const principal = dependencies.access.principal(request.headers);
     if (token && principal) {
       const authorized = dependencies.authorizationTokens.consume(
         token,
         workflowId,
-        principal.id,
+        principal,
       );
       if (authorized) return authorized;
       throw new FaimulusError(
@@ -211,16 +212,18 @@ export function registerRunRoutes(
   app.get<{ Params: { id: string } }>(
     "/api/runs/:id",
     async (request, reply) => {
-      const run = await store.find(request.params.id);
+      const run = await ownedRun(request.params.id, request.headers);
       if (!run)
         return reply
           .status(404)
           .send(errorBody("RUN_NOT_FOUND", "Workflow run was not found."));
       const interactionRequest =
         run.status === "suspended"
-          ? (await store.interactionRequests()).find(
-              (item: InteractionRequestRecord) => item.run.id === run.id,
-            )
+          ? (
+              await store.interactionRequests(
+                dependencies.access.enabled ? run.owner : undefined,
+              )
+            ).find((item: InteractionRequestRecord) => item.run.id === run.id)
           : undefined;
       return reply
         .status(
@@ -251,7 +254,7 @@ export function registerRunRoutes(
       },
     },
     async (request, reply) => {
-      const run = await store.find(request.params.id);
+      const run = await ownedRun(request.params.id, request.headers);
       if (!run)
         return reply
           .status(404)
@@ -396,7 +399,7 @@ export function registerRunRoutes(
   app.post<{ Params: { id: string } }>(
     "/api/runs/:id/continue",
     async (request, reply) => {
-      const run = await store.find(request.params.id);
+      const run = await ownedRun(request.params.id, request.headers);
       if (!run)
         return reply
           .status(404)
@@ -414,7 +417,7 @@ export function registerRunRoutes(
   app.post<{ Params: { id: string } }>(
     "/api/runs/:id/cancel",
     async (request, reply) => {
-      const run = await store.find(request.params.id);
+      const run = await ownedRun(request.params.id, request.headers);
       if (!run)
         return reply
           .status(404)

@@ -9,6 +9,7 @@ export interface MemoryRecord {
   kind: MemoryKind;
   supportedScopes: readonly MemoryScope[];
   description?: string;
+  visibility?: "private" | "shared";
   config: Record<string, unknown>;
   origin: WorkspaceOrigin;
 }

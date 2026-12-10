@@ -44,6 +44,7 @@ interface RunRow {
   permissions_json: string;
   authorization_json: string | null;
   session_id: string | null;
+  owner: string | null;
 }
 
 /** Persists and retrieves SQLite async run data. */
@@ -60,8 +61,8 @@ export class SqliteAsyncRunRepository {
     const inserted = this.db
       .prepare(
         `INSERT INTO async_runs
-      (id, flow_path, input_json, status, request_id, created_at, updated_at, started_at, callback_url, callback_status, callback_attempts, callback_next_attempt_at, debug, schedule_id, scheduled_for, source_key, integration_id, channel_instance_id, message_id, interaction_request_json, permissions_json, authorization_json, session_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (id, flow_path, input_json, status, request_id, created_at, updated_at, started_at, callback_url, callback_status, callback_attempts, callback_next_attempt_at, debug, schedule_id, scheduled_for, source_key, integration_id, channel_instance_id, message_id, interaction_request_json, permissions_json, authorization_json, session_id, owner)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(source_key) WHERE source_key IS NOT NULL DO NOTHING`,
       )
       .run(
@@ -89,6 +90,7 @@ export class SqliteAsyncRunRepository {
         JSON.stringify(values.permissions ?? []),
         values.authorization ? JSON.stringify(values.authorization) : null,
         values.sessionId ?? null,
+        values.owner ?? null,
       );
     if (!inserted.changes && values.sourceKey) {
       const existing = await this.findBySourceKey(values.sourceKey);
@@ -136,6 +138,7 @@ export class SqliteAsyncRunRepository {
   async findActiveByWorkflowReference(
     workflowReference: string,
     includeSnapshots = false,
+    owner?: string,
   ): Promise<AsyncRunRecord[]> {
     const reference = includeSnapshots
       ? workflowReference.split("?snapshot=", 1)[0]
@@ -148,10 +151,17 @@ export class SqliteAsyncRunRepository {
       .prepare(
         `SELECT * FROM async_runs
         WHERE (flow_path = ? OR (flow_path >= ? AND flow_path < ?))
+        AND (? IS NULL OR owner = ?)
         AND status IN ('queued','running','paused','suspended')
         ORDER BY created_at DESC, id DESC`,
       )
-      .all(reference, snapshotStart, snapshotEnd) as unknown as RunRow[];
+      .all(
+        reference,
+        snapshotStart,
+        snapshotEnd,
+        owner ?? null,
+        owner ?? null,
+      ) as unknown as RunRow[];
     return rows.map((row) => this.fromRow(row));
   }
 
@@ -160,17 +170,21 @@ export class SqliteAsyncRunRepository {
     workflowReferencePrefix: string,
     limit: number,
     before?: RunHistoryCursor,
+    owner?: string,
   ): Promise<AsyncRunRecord[]> {
     const prefix = `${workflowReferencePrefix.replace(/[\\%_]/g, "\\$&")}%`;
     const rows = this.db
       .prepare(
         `SELECT * FROM async_runs WHERE flow_path LIKE ? ESCAPE '\\'
         AND status IN ('success','failure','cancelled')
+        AND (? IS NULL OR owner = ?)
         AND (? IS NULL OR created_at < ? OR (created_at = ? AND id < ?))
         ORDER BY created_at DESC, id DESC LIMIT ?`,
       )
       .all(
         prefix,
+        owner ?? null,
+        owner ?? null,
         before?.createdAt ?? null,
         before?.createdAt ?? null,
         before?.createdAt ?? null,
@@ -231,7 +245,9 @@ export class SqliteAsyncRunRepository {
   }
 
   /** Performs the interaction requests operation for the SQLite async run repository. */
-  async interactionRequests(): Promise<InteractionRequestRecord[]> {
+  async interactionRequests(
+    owner?: string,
+  ): Promise<InteractionRequestRecord[]> {
     const rows = this.db
       .prepare(
         `SELECT r.*, c.id AS checkpoint_id, c.checkpoint_json,
@@ -242,9 +258,9 @@ export class SqliteAsyncRunRepository {
         FROM interaction_requests e
         JOIN async_runs r ON r.id = e.run_id
         JOIN workflow_checkpoints c ON c.id = e.id
-        WHERE r.status = 'suspended' ORDER BY e.created_at, e.id`,
+        WHERE r.status = 'suspended' AND (? IS NULL OR r.owner = ?) ORDER BY e.created_at, e.id`,
       )
-      .all() as unknown as Array<
+      .all(owner ?? null, owner ?? null) as unknown as Array<
       RunRow & {
         checkpoint_id: string;
         checkpoint_json: string;
@@ -307,15 +323,17 @@ export class SqliteAsyncRunRepository {
   async dueInteractionRequestDeliveries(
     now: string,
     limit: number,
+    ownedOnly = false,
   ): Promise<InteractionRequestRecord[]> {
     const ids = (
       this.db
         .prepare(
-          `SELECT id FROM interaction_requests
+          `SELECT interaction_requests.id FROM interaction_requests JOIN async_runs ON async_runs.id = run_id
           WHERE delivery_status = 'pending' AND delivery_next_attempt_at <= ?
+          AND (? = 0 OR async_runs.owner IS NOT NULL)
           ORDER BY delivery_next_attempt_at LIMIT ?`,
         )
-        .all(now, limit) as Array<{ id: string }>
+        .all(now, Number(ownedOnly), limit) as Array<{ id: string }>
     ).map(({ id }) => id);
     const records = await this.interactionRequests();
     return records.filter((record) => ids.includes(record.continuationId));
@@ -346,16 +364,16 @@ export class SqliteAsyncRunRepository {
   }
 
   /** Atomically claims the oldest queued run so another worker cannot execute it. */
-  async claimNext(): Promise<AsyncRunRecord | undefined> {
+  async claimNext(ownedOnly = false): Promise<AsyncRunRecord | undefined> {
     // BEGIN IMMEDIATE obtains the write reservation before selecting. The
     // following status guard is a second line of defense against double claims.
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const row = this.db
         .prepare(
-          "SELECT id FROM async_runs WHERE status = 'queued' ORDER BY created_at LIMIT 1",
+          "SELECT id FROM async_runs WHERE status = 'queued' AND (? = 0 OR owner IS NOT NULL) ORDER BY created_at LIMIT 1",
         )
-        .get() as { id: string } | undefined;
+        .get(Number(ownedOnly)) as { id: string } | undefined;
       if (!row) {
         this.db.exec("COMMIT");
         return undefined;
@@ -459,13 +477,17 @@ export class SqliteAsyncRunRepository {
   }
 
   /** Returns callbacks that are due for processing. */
-  async dueCallbacks(now: string, limit: number): Promise<AsyncRunRecord[]> {
+  async dueCallbacks(
+    now: string,
+    limit: number,
+    ownedOnly = false,
+  ): Promise<AsyncRunRecord[]> {
     const rows = this.db
       .prepare(
         `SELECT * FROM async_runs WHERE callback_status = 'pending'
-      AND status IN ('success','failure','cancelled') AND callback_next_attempt_at <= ? ORDER BY callback_next_attempt_at LIMIT ?`,
+      AND status IN ('success','failure','cancelled') AND callback_next_attempt_at <= ? AND (? = 0 OR owner IS NOT NULL) ORDER BY callback_next_attempt_at LIMIT ?`,
       )
-      .all(now, limit) as unknown as RunRow[];
+      .all(now, Number(ownedOnly), limit) as unknown as RunRow[];
     return rows.map((row) => this.fromRow(row));
   }
 
@@ -545,6 +567,7 @@ export class SqliteAsyncRunRepository {
           ) as AsyncRunRecord["authorization"])
         : undefined,
       sessionId: row.session_id ?? undefined,
+      owner: row.owner ?? undefined,
     };
   }
 }

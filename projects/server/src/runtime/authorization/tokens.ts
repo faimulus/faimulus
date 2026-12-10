@@ -4,11 +4,13 @@ import {
   launchAuthorization,
   type LaunchAuthorization,
   type WorkflowCapability,
+  type ResourcePrincipal,
+  resourceOwner,
 } from "@faimulus/core";
 
 interface PendingToken {
   workflowId: string;
-  principalId: string;
+  principal: ResourcePrincipal;
   authorization: LaunchAuthorization;
   expiresAt: number;
 }
@@ -20,7 +22,7 @@ export class LaunchAuthorizationTokens {
   /** Performs the issue operation for the launch authorization tokens. */
   issue(values: {
     workflowId: string;
-    principalId: string;
+    principal: ResourcePrincipal;
     capabilities: readonly WorkflowCapability[];
     capabilityIds: readonly string[];
   }): { token: string; expiresAt: string } {
@@ -35,10 +37,10 @@ export class LaunchAuthorizationTokens {
     const expiresAt = Date.now() + 5 * 60_000;
     this.values.set(token, {
       workflowId: values.workflowId,
-      principalId: values.principalId,
+      principal: values.principal,
       authorization: launchAuthorization({
         trigger: "manual",
-        principal: { id: values.principalId, type: "user" },
+        principal: values.principal,
         capabilities: values.capabilities,
         grantIds: values.capabilityIds,
       }),
@@ -51,17 +53,20 @@ export class LaunchAuthorizationTokens {
   consume(
     token: string,
     workflowId: string,
-    principalId: string,
+    principal: ResourcePrincipal,
   ): LaunchAuthorization | undefined {
     const pending = this.values.get(token);
-    this.values.delete(token);
+    if (!pending) return undefined;
+    if (pending.expiresAt < Date.now()) {
+      this.values.delete(token);
+      return undefined;
+    }
     if (
-      !pending ||
-      pending.expiresAt < Date.now() ||
       pending.workflowId !== workflowId ||
-      pending.principalId !== principalId
+      resourceOwner(pending.principal) !== resourceOwner(principal)
     )
       return undefined;
+    this.values.delete(token);
     return pending.authorization;
   }
 }

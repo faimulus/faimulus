@@ -76,6 +76,7 @@ export interface AsyncRunRecord {
   interactionRequest: InteractionRequestSettings;
   permissions: WorkflowCapability[];
   authorization?: LaunchAuthorization;
+  owner?: string;
   sessionId?: string;
 }
 
@@ -112,6 +113,7 @@ export interface CreateAsyncRun {
   interactionRequest?: InteractionRequestSettings;
   permissions?: WorkflowCapability[];
   authorization?: LaunchAuthorization;
+  owner?: string;
   sessionId?: string;
   /** Creates the run already claimed so only the caller executes it. */
   startRunning?: boolean;
@@ -159,15 +161,17 @@ export interface RunStore {
   findActiveByWorkflowReference(
     workflowReference: string,
     includeSnapshots?: boolean,
+    owner?: string,
   ): Promise<AsyncRunRecord[]>;
   findTerminalByWorkflowReferencePrefix(
     workflowReferencePrefix: string,
     limit: number,
     before?: RunHistoryCursor,
+    owner?: string,
   ): Promise<AsyncRunRecord[]>;
   findActiveByScheduleId(scheduleId: string): Promise<AsyncRunRecord[]>;
   findByContinuation(id: string): Promise<AsyncRunRecord | undefined>;
-  claimNext(): Promise<AsyncRunRecord | undefined>;
+  claimNext(ownedOnly?: boolean): Promise<AsyncRunRecord | undefined>;
   complete(
     id: string,
     status: "success" | "failure" | "suspended" | "cancelled",
@@ -190,7 +194,11 @@ export interface RunStore {
   events(id: string, after?: number): Promise<RunEvent[]>;
   markRunning(id: string): Promise<void>;
   recoverRunning(): Promise<number>;
-  dueCallbacks(now: string, limit: number): Promise<AsyncRunRecord[]>;
+  dueCallbacks(
+    now: string,
+    limit: number,
+    ownedOnly?: boolean,
+  ): Promise<AsyncRunRecord[]>;
   updateCallback(
     id: string,
     values: {
@@ -205,7 +213,7 @@ export interface RunStore {
   registerInteractionRequest(
     run: AsyncRunRecord,
   ): Promise<InteractionRequestRecord | undefined>;
-  interactionRequests(): Promise<InteractionRequestRecord[]>;
+  interactionRequests(owner?: string): Promise<InteractionRequestRecord[]>;
   claimInteractionRequest(
     id: string,
   ): Promise<InteractionRequestRecord | undefined>;
@@ -214,6 +222,7 @@ export interface RunStore {
   dueInteractionRequestDeliveries(
     now: string,
     limit: number,
+    ownedOnly?: boolean,
   ): Promise<InteractionRequestRecord[]>;
   updateInteractionRequestDelivery(
     id: string,

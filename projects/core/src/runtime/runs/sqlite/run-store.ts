@@ -64,10 +64,12 @@ export class SqliteRunStore implements RunStore, WorkflowCheckpointStore {
   findActiveByWorkflowReference(
     workflowReference: string,
     includeSnapshots?: boolean,
+    owner?: string,
   ): Promise<AsyncRunRecord[]> {
     return this.runs.findActiveByWorkflowReference(
       workflowReference,
       includeSnapshots,
+      owner,
     );
   }
 
@@ -76,11 +78,13 @@ export class SqliteRunStore implements RunStore, WorkflowCheckpointStore {
     workflowReferencePrefix: string,
     limit: number,
     before?: RunHistoryCursor,
+    owner?: string,
   ): Promise<AsyncRunRecord[]> {
     return this.runs.findTerminalByWorkflowReferencePrefix(
       workflowReferencePrefix,
       limit,
       before,
+      owner,
     );
   }
 
@@ -102,8 +106,8 @@ export class SqliteRunStore implements RunStore, WorkflowCheckpointStore {
   }
 
   /** Performs the interaction requests operation for the SQLite run store. */
-  interactionRequests(): Promise<InteractionRequestRecord[]> {
-    return this.runs.interactionRequests();
+  interactionRequests(owner?: string): Promise<InteractionRequestRecord[]> {
+    return this.runs.interactionRequests(owner);
   }
 
   /** Atomically claims interaction request for processing. */
@@ -127,8 +131,9 @@ export class SqliteRunStore implements RunStore, WorkflowCheckpointStore {
   dueInteractionRequestDeliveries(
     now: string,
     limit: number,
+    ownedOnly?: boolean,
   ): Promise<InteractionRequestRecord[]> {
-    return this.runs.dueInteractionRequestDeliveries(now, limit);
+    return this.runs.dueInteractionRequestDeliveries(now, limit, ownedOnly);
   }
 
   /** Updates interaction request delivery through the SQLite run store. */
@@ -145,8 +150,8 @@ export class SqliteRunStore implements RunStore, WorkflowCheckpointStore {
   }
 
   /** Atomically claims next for processing. */
-  claimNext(): Promise<AsyncRunRecord | undefined> {
-    return this.runs.claimNext();
+  claimNext(ownedOnly?: boolean): Promise<AsyncRunRecord | undefined> {
+    return this.runs.claimNext(ownedOnly);
   }
 
   /** Marks running in durable state. */
@@ -196,8 +201,12 @@ export class SqliteRunStore implements RunStore, WorkflowCheckpointStore {
   }
 
   /** Returns callbacks that are due for processing. */
-  dueCallbacks(now: string, limit: number): Promise<AsyncRunRecord[]> {
-    return this.runs.dueCallbacks(now, limit);
+  dueCallbacks(
+    now: string,
+    limit: number,
+    ownedOnly?: boolean,
+  ): Promise<AsyncRunRecord[]> {
+    return this.runs.dueCallbacks(now, limit, ownedOnly);
   }
 
   /** Updates callback through the SQLite run store. */

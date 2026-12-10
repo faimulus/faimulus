@@ -43,6 +43,8 @@ export interface LaunchAuthorization {
   principal?: { id: string; type: "user" | "service" | "channel" };
   grants: CapabilityGrant[];
   parentRunId?: string;
+  /** Scheduled executions cannot override the verified entitlement with host defaults or approval. */
+  requireGrants?: boolean;
   issuedAt: string;
 }
 
@@ -53,6 +55,7 @@ export type PermissionReason =
   | "WORKFLOW_REQUIRES_CONSENT"
   | "HOST_REQUIRES_CONSENT"
   | "GRANT_SCOPE_MISMATCH"
+  | "GRANT_REQUIRED"
   | "GRANT_MATCHED"
   | "POLICY_ALLOWED";
 

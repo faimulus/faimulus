@@ -22,7 +22,7 @@ export interface ApplicationEventStore {
     type: ApplicationEventType,
     payload: Record<string, unknown>,
   ): ApplicationEvent;
-  events(after?: number): ApplicationEvent[];
+  events(after?: number, owner?: string): ApplicationEvent[];
   latestSequence(): number;
 }
 
@@ -55,14 +55,15 @@ export class SqliteApplicationEventStore implements ApplicationEventStore {
     };
   }
 
-  events(after = 0): ApplicationEvent[] {
+  events(after = 0, owner?: string): ApplicationEvent[] {
     const rows = this.db
       .prepare(
         `SELECT sequence, type, timestamp, payload_json FROM application_events
         WHERE sequence > ? AND type IN ('interaction-request.required', 'interaction-request.resolved')
+        AND (? IS NULL OR json_extract(payload_json, '$.owner') = ?)
         ORDER BY sequence`,
       )
-      .all(after) as Array<{
+      .all(after, owner ?? null, owner ?? null) as Array<{
       sequence: number;
       type: string;
       timestamp: string;
@@ -120,8 +121,8 @@ export class ApplicationEventJournal {
     return event;
   }
 
-  events(after = 0): ApplicationEvent[] {
-    return this.store.events(after);
+  events(after = 0, owner?: string): ApplicationEvent[] {
+    return this.store.events(after, owner);
   }
 
   latestSequence(): number {

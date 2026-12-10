@@ -19,6 +19,7 @@ import type {
   JsonValue,
 } from "@faimulus/driver-sdk";
 import { launchAuthorization } from "../authorization/launch";
+import { resourceOwner, type ResourcePrincipal } from "../../permissions/owner";
 import { workflowReferenceKey } from "../../workflow/path";
 import { resolveRunPermissions } from "../../permissions/run-permissions";
 import { matchesTool } from "../../permissions/evaluator";
@@ -44,6 +45,7 @@ export class LocalFaimulusClient implements FaimulusClient {
   constructor(
     private readonly options: {
       channelId: string;
+      isolateResources?: boolean;
       workflows: () => readonly DiscoveredWorkflow[];
       asyncRuns: AsyncRunService;
       runStore: RunStore;
@@ -187,10 +189,20 @@ export class LocalFaimulusClient implements FaimulusClient {
     channelInstanceId: string,
     request: ChannelMessageSubmission,
   ): Promise<ChannelSubmittedRun> {
-    const sourceKey = `channel:${channelInstanceId}:${request.messageId}`;
+    const sourceKey = this.options.isolateResources
+      ? JSON.stringify([channelInstanceId, request.messageId])
+      : `channel:${channelInstanceId}:${request.messageId}`;
+    const owner = resourceOwner(this.principal(channelInstanceId));
+    const lookupKey = this.options.isolateResources
+      ? JSON.stringify([owner, sourceKey])
+      : sourceKey;
     // Redelivery belongs to the original run even when the selection is now stale.
-    const existing = await this.options.runStore.findBySourceKey(sourceKey);
-    if (existing) return { runId: existing.id, status: existing.status };
+    const existing = await this.options.runStore.findBySourceKey(lookupKey);
+    if (
+      existing &&
+      (!this.options.isolateResources || existing.owner === owner)
+    )
+      return { runId: existing.id, status: existing.status };
 
     const workflow = this.workflow(request.workflowId);
     const declared = workflow.manifest.permissions?.tools ?? [];
@@ -239,11 +251,20 @@ export class LocalFaimulusClient implements FaimulusClient {
       permissions,
       authorization: launchAuthorization({
         trigger: "channel",
-        principal: { id: channelInstanceId, type: "channel" },
+        principal: this.principal(channelInstanceId),
         capabilities: permissions,
       }),
     });
     return { runId: run.id, status: run.status };
+  }
+
+  private principal(channelInstanceId: string): ResourcePrincipal {
+    return {
+      type: "channel",
+      id: this.options.isolateResources
+        ? JSON.stringify(["host", this.options.channelId, channelInstanceId])
+        : channelInstanceId,
+    };
   }
 
   /** Resolves  through the local Faimulus client. */
@@ -259,8 +280,18 @@ export class LocalFaimulusClient implements FaimulusClient {
         integrationId: this.options.channelId,
         channelInstanceId,
       },
+      resourceOwner(this.principal(channelInstanceId)),
     );
     return { runId: run.id, status: run.status };
+  }
+
+  owns(run: AsyncRunRecord): boolean {
+    return (
+      run.integrationId === this.options.channelId &&
+      (!this.options.isolateResources ||
+        (!!run.channelInstanceId &&
+          run.owner === resourceOwner(this.principal(run.channelInstanceId))))
+    );
   }
 
   /** Performs the completion payload operation for the local Faimulus client. */

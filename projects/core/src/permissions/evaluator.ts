@@ -49,12 +49,12 @@ export function matchesTool(
  *    match the capability schema. If not, the call is denied.
  * 2. Host policy is authoritative for hard-deny. If the host says "deny", the
  *    call is denied even when the workflow declared the tool.
- * 3. If neither side requires consent (workflow consent is not "always-ask"
- *    and host action is not "ask"), the call is allowed.
+ * 3. If neither side requires consent and the launch does not require grants,
+ *    the call is allowed.
  * 4. Otherwise, launch authorization grants are checked for the matching
  *    capability/tool pair, then narrowed by optional argument schema.
- * 5. A matching grant allows the call; if no grant matches, the decision is
- *    "ask" with a reason that distinguishes scope mismatch vs missing consent.
+ * 5. A matching grant allows the call. When launch grants are mandatory,
+ *    a missing or out-of-scope grant is a denial rather than a consent prompt.
  *
  * Notes:
  * - Missing host policy is deliberately treated as "ask".
@@ -91,7 +91,7 @@ export function evaluateToolPermission(values: {
     };
   const workflowAsks = capability.consent === "always-ask";
   const hostAsks = hostAction === "ask";
-  if (!workflowAsks && !hostAsks)
+  if (!values.authorization?.requireGrants && !workflowAsks && !hostAsks)
     return {
       action: "allow",
       reason: "POLICY_ALLOWED",
@@ -120,13 +120,15 @@ export function evaluateToolPermission(values: {
       workflowAction: workflowAsks ? "ask" : "allow",
     };
   return {
-    action: "ask",
+    action: values.authorization?.requireGrants ? "deny" : "ask",
     reason:
       candidates.length > 0
         ? "GRANT_SCOPE_MISMATCH"
-        : workflowAsks
-          ? "WORKFLOW_REQUIRES_CONSENT"
-          : "HOST_REQUIRES_CONSENT",
+        : values.authorization?.requireGrants
+          ? "GRANT_REQUIRED"
+          : workflowAsks
+            ? "WORKFLOW_REQUIRES_CONSENT"
+            : "HOST_REQUIRES_CONSENT",
     tool: values.tool,
     capabilityId: capability.id,
     hostAction,

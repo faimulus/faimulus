@@ -34,6 +34,7 @@ export interface ScheduleRecord {
   createdAt: string;
   updatedAt: string;
   authorization?: LaunchAuthorization;
+  owner?: string;
   interactionRequest: InteractionRequestSettings;
 }
 
@@ -45,6 +46,7 @@ export interface CreateScheduleRecord {
   enabled: boolean;
   nextRunAt: string;
   authorization?: LaunchAuthorization;
+  owner?: string;
   interactionRequest: InteractionRequestSettings;
 }
 
@@ -67,7 +69,12 @@ export interface ScheduleStore {
   due(now: string): ScheduleRecord[];
   markTriggered(
     id: string,
-    values: { nextRunAt?: string; runId?: string; skipped: boolean },
+    values: {
+      nextRunAt?: string;
+      runId?: string;
+      skipped: boolean;
+      error?: AsyncRunError;
+    },
   ): void;
   disable(id: string, error: AsyncRunError): void;
   recordError(id: string, error: AsyncRunError): void;
@@ -87,6 +94,7 @@ interface ScheduleRow {
   created_at: string;
   updated_at: string;
   authorization_json: string | null;
+  owner: string | null;
   interaction_request_json: string;
 }
 
@@ -115,6 +123,7 @@ export class SqliteScheduleStore implements ScheduleStore {
       error: row.error ? (JSON.parse(row.error) as AsyncRunError) : undefined,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
+      owner: row.owner ?? undefined,
       authorization: row.authorization_json
         ? (JSON.parse(row.authorization_json) as LaunchAuthorization)
         : undefined,
@@ -149,8 +158,8 @@ export class SqliteScheduleStore implements ScheduleStore {
       .prepare(
         `INSERT INTO schedules
         (id, workflow_id, input_json, timing_json, enabled, next_run_at, authorization_json,
-         interaction_request_json, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         interaction_request_json, created_at, updated_at, owner)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -163,6 +172,7 @@ export class SqliteScheduleStore implements ScheduleStore {
         JSON.stringify(values.interactionRequest),
         now,
         now,
+        values.owner ?? null,
       );
     return this.find(id)!;
   }
@@ -217,13 +227,18 @@ export class SqliteScheduleStore implements ScheduleStore {
   /** Marks triggered in durable state. */
   markTriggered(
     id: string,
-    values: { nextRunAt?: string; runId?: string; skipped: boolean },
+    values: {
+      nextRunAt?: string;
+      runId?: string;
+      skipped: boolean;
+      error?: AsyncRunError;
+    },
   ): void {
     const now = new Date().toISOString();
     this.db
       .prepare(
         `UPDATE schedules SET enabled = CASE WHEN ? IS NULL THEN 0 ELSE enabled END,
-        next_run_at = ?, last_triggered_at = ?, last_run_id = COALESCE(?, last_run_id), error = NULL,
+        next_run_at = ?, last_triggered_at = ?, last_run_id = COALESCE(?, last_run_id), error = ?,
         skipped_occurrences = skipped_occurrences + ?, updated_at = ? WHERE id = ?`,
       )
       .run(
@@ -231,6 +246,7 @@ export class SqliteScheduleStore implements ScheduleStore {
         values.nextRunAt ?? null,
         now,
         values.runId ?? null,
+        values.error ? JSON.stringify(values.error) : null,
         values.skipped ? 1 : 0,
         now,
         id,

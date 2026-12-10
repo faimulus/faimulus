@@ -2,7 +2,15 @@ import type { Server } from "node:http";
 import type { Duplex } from "node:stream";
 import type { FastifyBaseLogger } from "fastify";
 import { websocketFrame, websocketUpgradeResponse } from "../../http/websocket";
-import { RunEvent, RunEventBus, RunStore, toPublicRun } from "@faimulus/core";
+import {
+  FaimulusError,
+  ownsResource,
+  RunEvent,
+  RunEventBus,
+  RunStore,
+  toPublicRun,
+} from "@faimulus/core";
+import type { IdentityHeaders, ResourceAccess } from "../authorization/access";
 
 /** Implements run event hub. */
 export class RunEventHub {
@@ -11,6 +19,7 @@ export class RunEventHub {
     private readonly store: RunStore,
     private readonly events: RunEventBus,
     private readonly log?: FastifyBaseLogger,
+    private readonly access?: ResourceAccess,
   ) {}
 
   /** Attaches the run event hub to its event sources. */
@@ -23,13 +32,28 @@ export class RunEventHub {
       ).pathname.match(/^\/api\/runs\/([^/]+)\/events$/);
       const key = request.headers["sec-websocket-key"];
       if (!match) return;
-      void this.handleUpgrade(match[1], key, socket).catch((error) => {
-        this.log?.error(
+      socket.on("error", (error) => {
+        this.log?.warn(
           { err: error, component: "run-events" },
-          "run event websocket upgrade failed",
+          "run event websocket failed",
         );
-        socket.destroy();
       });
+      void this.handleUpgrade(match[1], key, socket, request.headers).catch(
+        (error) => {
+          if (
+            error instanceof FaimulusError &&
+            error.category === "unauthenticated"
+          ) {
+            socket.end("HTTP/1.1 401 Unauthorized\r\n\r\n");
+            return;
+          }
+          this.log?.error(
+            { err: error, component: "run-events" },
+            "run event websocket upgrade failed",
+          );
+          socket.destroy();
+        },
+      );
     });
   }
 
@@ -37,6 +61,7 @@ export class RunEventHub {
     encodedRunId: string,
     key: string | string[] | undefined,
     socket: Duplex,
+    headers: IdentityHeaders,
   ): Promise<void> {
     if (typeof key !== "string") {
       this.log?.warn(
@@ -46,8 +71,11 @@ export class RunEventHub {
       socket.destroy();
       return;
     }
+    const viewer = this.access?.viewer(headers);
     const runId = decodeURIComponent(encodedRunId);
-    if (!(await this.store.find(runId))) {
+    const run = await this.store.find(runId);
+    if (socket.destroyed) return;
+    if (!ownsResource(viewer, run)) {
       socket.end("HTTP/1.1 404 Not Found\r\n\r\n");
       return;
     }
@@ -59,21 +87,18 @@ export class RunEventHub {
       { component: "run-events", asyncRunId: runId, clientCount: set.size },
       "run event websocket connected",
     );
-    const run = await this.store.find(runId);
     socket.write(
       websocketFrame(
         JSON.stringify({
           version: 1,
-          sequence: run?.latestEventSequence ?? 0,
+          sequence: run.latestEventSequence,
           runId,
           type: "snapshot",
           timestamp: new Date().toISOString(),
           payload: {
-            run: run
-              ? toPublicRun(run, undefined, {
-                  includeDiagnostics: process.env.NODE_ENV !== "production",
-                })
-              : undefined,
+            run: toPublicRun(run, undefined, {
+              includeDiagnostics: process.env.NODE_ENV !== "production",
+            }),
           },
         }),
       ),
@@ -87,13 +112,7 @@ export class RunEventHub {
       );
     };
     socket.on("close", close);
-    socket.on("error", (error) => {
-      this.log?.warn(
-        { err: error, component: "run-events", asyncRunId: runId },
-        "run event websocket failed",
-      );
-      close();
-    });
+    socket.on("error", close);
     socket.on("end", close);
   }
 

@@ -1,4 +1,6 @@
-import type { Memory, MemoryKind } from "./contracts";
+import { createHash } from "node:crypto";
+import { FaimulusError } from "../errors";
+import type { Memory, MemoryKind, WorkflowMemoryTarget } from "./contracts";
 import { NamedRegistry } from "../workspace/registry";
 
 /** Thrown when a memory name is blank. */
@@ -48,13 +50,23 @@ export class MemoryCatalog {
     createMissingError: (name) => new MissingMemoryError(name),
   });
 
+  private readonly access = new Map<
+    string,
+    { shared?: boolean; supportsPrivateScope?: boolean }
+  >();
+
   constructor(entries: Iterable<readonly [string, Memory]> = []) {
     for (const [name, memory] of entries) this.register(name, memory);
   }
 
   /** Registers an entry with the memory catalog. */
-  register(name: string, memory: Memory): this {
+  register(
+    name: string,
+    memory: Memory,
+    access: { shared?: boolean; supportsPrivateScope?: boolean } = {},
+  ): this {
     this.memories.register(name, memory);
+    this.access.set(name, access);
     return this;
   }
 
@@ -71,6 +83,41 @@ export class MemoryCatalog {
     if (kind && memory.kind !== kind)
       throw new MemoryKindMismatchError(name, memory.kind, kind);
     return memory;
+  }
+
+  /** Produces a view bound to a server-resolved identity, including for nested workflows. */
+  forOwner(owner?: string): MemoryCatalog {
+    const partition = owner && createHash("sha256").update(owner).digest("hex");
+    return new MemoryCatalog(
+      this.entries().map(([name, memory]) => {
+        const access = this.access.get(name);
+        if (access?.shared) return [name, memory] as const;
+        const bind = (target: WorkflowMemoryTarget): WorkflowMemoryTarget => {
+          if (!partition || !access?.supportsPrivateScope)
+            throw new FaimulusError(
+              "PRIVATE_MEMORY_UNAVAILABLE",
+              "Private memory requires an authenticated owner and an owner-aware driver.",
+              "forbidden",
+            );
+          return { ...target, owner: partition };
+        };
+        const scoped: Memory =
+          memory.kind === "file"
+            ? {
+                kind: "file",
+                readonly: memory.readonly,
+                read: (target) => memory.read(bind(target)),
+                write: (target, content) => memory.write(bind(target), content),
+              }
+            : {
+                kind: "key-value",
+                read: (target, key) => memory.read(bind(target), key),
+                write: (target, key, value) =>
+                  memory.write(bind(target), key, value),
+              };
+        return [name, scoped] as const;
+      }),
+    );
   }
 
   /** Returns a snapshot of entries held by the memory catalog. */

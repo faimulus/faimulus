@@ -5,6 +5,7 @@ import {
   DEFAULT_CHANNEL_INTERACTION_REQUEST_SETTINGS,
   toPublicRun,
   launchAuthorization,
+  resourceOwner,
   type AsyncRunService,
   type AuthorizationStore,
   type DiscoveredWorkflow,
@@ -22,7 +23,10 @@ import type {
   JsonValue,
 } from "@faimulus/driver-sdk";
 import type { ChannelIntegrationRegistry } from "@faimulus/core";
-import { authenticateChannelIntegration } from "./authentication";
+import {
+  authenticateChannelIntegration,
+  channelIntegrationPrincipal,
+} from "./authentication";
 import { errorBody } from "../../http/errors";
 import { registerSharedPermissionRoutes } from "./shared-permission-routes";
 
@@ -121,6 +125,7 @@ export function registerChannelIntegrationRoutes(
     registry: ChannelIntegrationRegistry;
     workflows: () => readonly DiscoveredWorkflow[];
     asyncRuns: AsyncRunService;
+    isolateResources?: boolean;
   },
 ): void {
   app.get<{ Params: { channelId: string } }>(
@@ -164,7 +169,12 @@ export function registerChannelIntegrationRoutes(
         input: request.body.input,
         requestId: request.id,
         callbackUrl: integration.callbackUrl,
-        sourceKey: `channel:${request.body.channelInstanceId}:${request.body.messageId}`,
+        sourceKey: options.isolateResources
+          ? JSON.stringify([
+              request.body.channelInstanceId,
+              request.body.messageId,
+            ])
+          : `channel:${request.body.channelInstanceId}:${request.body.messageId}`,
         integrationId: integration.id,
         channelInstanceId: request.body.channelInstanceId,
         sessionId: request.body.channelInstanceId,
@@ -175,10 +185,9 @@ export function registerChannelIntegrationRoutes(
         permissions: workflow.manifest.permissions?.tools ?? [],
         authorization: launchAuthorization({
           trigger: "channel",
-          principal: {
-            id: request.body.channelInstanceId,
-            type: "channel",
-          },
+          principal: options.isolateResources
+            ? channelIntegrationPrincipal(integration.id)
+            : { id: request.body.channelInstanceId, type: "channel" },
           capabilities: workflow.manifest.permissions?.tools ?? [],
         }),
       });
@@ -221,6 +230,7 @@ export function registerChannelIntegrationRoutes(
           integrationId: integration.id,
           channelInstanceId: request.body.channelInstanceId,
         },
+        resourceOwner(channelIntegrationPrincipal(integration.id)),
       );
       return reply.status(run.status === "suspended" ? 202 : 200).send(
         toPublicRun(run, undefined, {

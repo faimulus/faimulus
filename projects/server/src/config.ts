@@ -9,6 +9,8 @@ export interface ServerHttpOptions {
   logStream?: NodeJS.WritableStream;
   channelSecret?: string;
   trustedIdentityHeader?: string;
+  isolateResources?: boolean;
+  isolationAdminApiKey?: string;
 }
 
 /** Options used to configure the core runtime and HTTP adapter. */
@@ -19,12 +21,16 @@ export interface BuildAppOptions {
 
 type FastifyOptions = NonNullable<Parameters<typeof Fastify>[0]>;
 
+export const DEFAULT_CHANNEL_SECRET = "change-this-channel-secret";
+
 /** Configuration values for resolved app. */
 export interface ResolvedAppConfig {
   logger: FastifyOptions["logger"];
   channelSecret: string;
   channelPermissionAdminKey?: string;
   trustedIdentityHeader?: string;
+  isolateResources: boolean;
+  isolationAdminApiKey?: string;
 }
 
 function defaultLogLevel(): string {
@@ -64,14 +70,21 @@ function resolveLogger(options: ServerHttpOptions): FastifyOptions["logger"] {
 /** Resolves Fastify- and HTTP-specific environment configuration. */
 export function resolveAppConfig(input: BuildAppOptions): ResolvedAppConfig {
   const options = input.http ?? {};
+  const environment = input.runtime?.environment ?? process.env;
   const channelSecret =
     options.channelSecret ??
-    process.env.CHANNEL_SECRET ??
-    "change-this-channel-secret";
+    environment.CHANNEL_SECRET ??
+    DEFAULT_CHANNEL_SECRET;
   return {
     logger: resolveLogger(options),
     trustedIdentityHeader:
-      options.trustedIdentityHeader ?? process.env.TRUSTED_IDENTITY_HEADER,
+      options.trustedIdentityHeader ?? environment.TRUSTED_IDENTITY_HEADER,
+    isolateResources:
+      options.isolateResources ??
+      input.runtime?.isolateResources ??
+      environment.ISOLATE_RESOURCES === "true",
+    isolationAdminApiKey:
+      options.isolationAdminApiKey ?? environment.ISOLATION_ADMIN_API_KEY,
     channelSecret,
     channelPermissionAdminKey:
       options.channelPermissionAdminKey ??

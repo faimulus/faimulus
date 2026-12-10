@@ -206,3 +206,9 @@ export {
   type AsyncRunServiceOptions,
   type RunEventPublisher,
 } from "./runtime/runs/service";
+export {
+  resourceOwner,
+  requirePrincipal,
+  ownsResource,
+  type ResourcePrincipal,
+} from "./permissions/owner";

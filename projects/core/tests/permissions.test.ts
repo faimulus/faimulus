@@ -148,6 +148,40 @@ describe("tool permission evaluation", () => {
     ).toMatchObject({ action: "ask", reason: "GRANT_SCOPE_MISMATCH" });
   });
 
+  it("does not bypass current schedule grants via host allow or interactive consent", () => {
+    const call = {
+      tool: capability.tool,
+      arguments: { account: "sales" },
+      capabilities: [capability],
+      hostPolicy: { tool: capability.tool, action: "allow" as const },
+    };
+    const scheduled = {
+      ...authorization(),
+      trigger: "schedule" as const,
+      requireGrants: true,
+    };
+    expect(
+      evaluateToolPermission({ ...call, authorization: scheduled }).action,
+    ).toBe("allow");
+    expect(
+      evaluateToolPermission({
+        ...call,
+        authorization: { ...scheduled, grants: [] },
+      }),
+    ).toMatchObject({ action: "deny", reason: "GRANT_REQUIRED" });
+    expect(
+      evaluateToolPermission({
+        ...call,
+        authorization: {
+          ...scheduled,
+          grants: authorization({
+            properties: { account: { const: "payroll" } },
+          }).grants,
+        },
+      }),
+    ).toMatchObject({ action: "deny", reason: "GRANT_SCOPE_MISMATCH" });
+  });
+
   it("allows a trailing namespace wildcard to expose only tools from that toolset", () => {
     const wildcard: WorkflowCapability = {
       id: "zapier-actions",

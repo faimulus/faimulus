@@ -6,20 +6,25 @@ import {
   ApplicationEventJournal,
   RunEventBus,
   SqliteApplicationEventStore,
+  SqliteAuthorizationStore,
+  resourceOwner,
   type ApplicationEvent,
   type ApplicationEventType,
 } from "@faimulus/core";
 import { RunEventHub } from "../src/runtime/runs/event-hub";
+import { ResourceAccess } from "../src/runtime/authorization/access";
 import type { RunEvent, RunStore } from "@faimulus/core";
 
 const servers: Server[] = [];
 const sockets: WebSocket[] = [];
 const connections = new Set<Socket>();
+const authStores: SqliteAuthorizationStore[] = [];
 
 afterEach(async () => {
   sockets.splice(0).forEach((socket) => socket.close());
   connections.forEach((socket) => socket.destroy());
   connections.clear();
+  authStores.splice(0).forEach((store) => store.close());
   await Promise.all(
     servers
       .splice(0)
@@ -52,8 +57,15 @@ async function listen(server: Server): Promise<number> {
 async function connect(
   port: number,
   path: string,
+  headers?: Record<string, string>,
 ): Promise<{ socket: WebSocket; initial: Promise<unknown> }> {
-  const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+  // Node's WebSocket supports headers in addition to the DOM signature.
+  const NodeWebSocket = WebSocket as typeof WebSocket & {
+    new (url: string, options: { headers?: Record<string, string> }): WebSocket;
+  };
+  const socket = new NodeWebSocket(`ws://127.0.0.1:${port}${path}`, {
+    headers,
+  });
   sockets.push(socket);
   const initial = nextMessage(socket);
   await new Promise<void>((resolve, reject) => {
@@ -76,6 +88,106 @@ function nextMessage<T>(socket: WebSocket): Promise<T> {
 }
 
 describe("WebSocket event routing", () => {
+  it("authenticates run upgrades and isolates snapshots, event replay, and live broadcasts", async () => {
+    const authorization = new SqliteAuthorizationStore(":memory:", [
+      {
+        principalId: "application",
+        name: "Proxy",
+        envVar: "TEST_KEY",
+        token: "test-proxy-key",
+      },
+    ]);
+    authStores.push(authorization);
+    const access = new ResourceAccess(true, "x-test-user", authorization);
+    const aliceOwner = resourceOwner({ type: "user", id: "alice" });
+    const bobOwner = resourceOwner({ type: "user", id: "bob" });
+    const server = testServer();
+    const runStore = {
+      find: async (id: string) => ({
+        id,
+        owner: aliceOwner,
+        latestEventSequence: 0,
+        nodeStates: {},
+      }),
+    } as unknown as RunStore;
+    new RunEventHub(runStore, new RunEventBus(), undefined, access).attach(
+      server,
+    );
+
+    const events = new SqliteApplicationEventStore(":memory:");
+    try {
+      const journal = new ApplicationEventJournal(events);
+      const old = journal.publish("interaction-request.required", {
+        requestId: "legacy",
+      });
+      journal.publish("interaction-request.required", {
+        owner: bobOwner,
+        requestId: "bob-replay",
+      });
+      journal.publish("interaction-request.required", {
+        owner: aliceOwner,
+        requestId: "alice-replay",
+      });
+      new ApplicationEventHub(
+        journal,
+        async (viewer) => ({
+          pendingInteractions: viewer === bobOwner ? ["bob-pending"] : [],
+        }),
+        undefined,
+        access,
+      ).attach(server);
+      const port = await listen(server);
+      const headers = (id: string) => ({
+        authorization: "Bearer test-proxy-key",
+        "x-test-user": id,
+      });
+      await expect(connect(port, "/api/events")).rejects.toThrow(
+        "Socket error",
+      );
+      await expect(
+        connect(port, "/api/runs/owned/events", headers("bob")),
+      ).rejects.toThrow("Socket error");
+      const owned = await connect(
+        port,
+        "/api/runs/owned/events",
+        headers("alice"),
+      );
+      expect(await owned.initial).toMatchObject({
+        runId: "owned",
+        type: "snapshot",
+      });
+
+      const replay = await connect(
+        port,
+        `/api/events?after=${old.sequence}`,
+        headers("alice"),
+      );
+      expect(await replay.initial).toMatchObject({
+        payload: { requestId: "alice-replay" },
+      });
+      const snapshot = await connect(port, "/api/events", headers("bob"));
+      expect(await snapshot.initial).toMatchObject({
+        type: "snapshot",
+        payload: { pendingInteractions: ["bob-pending"] },
+      });
+
+      const aliceEvent = nextMessage<ApplicationEvent>(replay.socket);
+      const bobEvent = nextMessage<ApplicationEvent>(snapshot.socket);
+      journal.publish("interaction-request.required", { requestId: "unowned" });
+      journal.publish("interaction-request.resolved", {
+        owner: bobOwner,
+        requestId: "bob-live",
+      });
+      journal.publish("interaction-request.resolved", {
+        owner: aliceOwner,
+        requestId: "alice-live",
+      });
+      expect((await aliceEvent).payload).toEqual({ requestId: "alice-live" });
+      expect((await bobEvent).payload).toEqual({ requestId: "bob-live" });
+    } finally {
+      events.close();
+    }
+  });
   it("sends global snapshots and action events to every application client", async () => {
     const store = new SqliteApplicationEventStore(":memory:");
     const journal = new ApplicationEventJournal(store);

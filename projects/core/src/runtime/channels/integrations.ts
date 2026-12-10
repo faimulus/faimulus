@@ -20,6 +20,18 @@ export class ChannelIntegrationRegistry {
       throw new Error("Channel integration ids must be unique");
   }
 
+  /** Prevents a channel key from authenticating a different configured identity. */
+  assertDistinctCredentials(otherCredentials: readonly string[]): void {
+    const keys = new Set(otherCredentials);
+    for (const { secret } of this.integrations.values()) {
+      if (keys.has(secret))
+        throw new Error(
+          "Channel integration credentials must be distinct from other credentials in isolation mode",
+        );
+      keys.add(secret);
+    }
+  }
+
   get(id: string): ChannelIntegration | undefined {
     return this.integrations.get(id);
   }

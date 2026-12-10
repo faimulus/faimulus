@@ -41,6 +41,12 @@ export function migrateRunDatabase(database: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS interaction_requests_delivery
       ON interaction_requests(delivery_status, delivery_next_attempt_at);
   `);
+  const columns = database.prepare("PRAGMA table_info(async_runs)").all();
+  if (!columns.some(({ name }) => name === "owner"))
+    database.exec("ALTER TABLE async_runs ADD COLUMN owner TEXT");
+  database.exec(
+    "CREATE INDEX IF NOT EXISTS async_runs_owner_history ON async_runs(owner, flow_path, created_at, id)",
+  );
   database.exec(
     "CREATE INDEX IF NOT EXISTS async_runs_session ON async_runs(session_id, created_at)",
   );
@@ -65,6 +71,8 @@ export function migrateScheduleDatabase(database: DatabaseSync): void {
   const columns = database
     .prepare("PRAGMA table_info(schedules)")
     .all() as Array<{ name: string }>;
+  if (!columns.some(({ name }) => name === "owner"))
+    database.exec("ALTER TABLE schedules ADD COLUMN owner TEXT");
   if (!columns.some(({ name }) => name === "authorization_json"))
     database.exec("ALTER TABLE schedules ADD COLUMN authorization_json TEXT");
   if (!columns.some(({ name }) => name === "interaction_request_json"))

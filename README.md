@@ -141,7 +141,7 @@ For workflow-only changes, `application.workflows.reload()` and `POST /api/workf
 
 Workflow scripts, expressions, MCP servers, mounted drivers, HTTP targets, and model providers are trusted inputs. Tool calls are constrained by host policy, workflow manifest capabilities, and host-issued launch grants; unclassified tools require consent. MCP annotations are hints rather than authorization.
 
-The management APIs do not provide end-user authentication. Use Faimulus only inside an appropriately protected deployment, and accept `TRUSTED_IDENTITY_HEADER` only from a proxy that strips client-supplied values. Faimulus is not a multi-tenant sandbox.
+Faimulus does not provide end-user login. For shared instances behind Faimy, enable [resource isolation](projects/docs/content/operations/security-and-recovery.md#resource-isolation-behind-faimy) after configuring the trusted gateway and schedule authority. Workflow authors, installed drivers, and operators still share one trusted runtime; Faimulus is not a sandbox for untrusted workflow code.
 
 ## Contributing and Support
 

@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import type {
   ChannelIntegration,
   ChannelIntegrationRegistry,
+  ResourcePrincipal,
 } from "@faimulus/core";
 
 /** Authenticates a channel integration from an HTTP bearer header. */
@@ -26,4 +27,8 @@ function secretEquals(left: string, right: string): boolean {
     leftBytes.byteLength === rightBytes.byteLength &&
     timingSafeEqual(leftBytes, rightBytes)
   );
+}
+
+export function channelIntegrationPrincipal(id: string): ResourcePrincipal {
+  return { type: "channel", id: JSON.stringify(["integration", id]) };
 }

@@ -1,5 +1,6 @@
 import {
   toPublicRun,
+  ownsResource,
   workflowReferenceKey,
   type AsyncRunRecord,
   type AuthorizationStore,
@@ -16,12 +17,14 @@ import {
   workflowGraphDescriptor,
 } from "../communication/webhooks/descriptors";
 import { errorBody } from "../http/errors";
+import type { ResourceAccess } from "../runtime/authorization/access";
 
 /** Data contract describing workflow catalog route dependencies. */
 export interface WorkflowCatalogDependencies {
   workflows: () => readonly DiscoveredWorkflow[];
   runStore: RunStore;
   authorizationStore: AuthorizationStore;
+  access: ResourceAccess;
   environment?: Record<string, string | undefined>;
 }
 
@@ -78,11 +81,13 @@ export function registerWorkflowCatalogRoutes(
     async (request, reply) => {
       const workflow = find(request.params.id);
       if (!workflow) return reply.status(404).send(notFound());
+      const viewer = dependencies.access.viewer(request.headers);
       const runs = await runStore.findActiveByWorkflowReference(
         workflowReferenceKey(workflow),
         true,
+        viewer,
       );
-      return runs.map(publicRun);
+      return runs.filter((run) => ownsResource(viewer, run)).map(publicRun);
     },
   );
 
@@ -111,7 +116,11 @@ export function registerWorkflowCatalogRoutes(
         typeof bearer === "string" && bearer.startsWith("Bearer ")
           ? bearer.slice(7)
           : undefined;
-      if (!token || !dependencies.authorizationStore.authenticateApiKey(token))
+      const viewer = dependencies.access.viewer(request.headers);
+      if (
+        !dependencies.access.enabled &&
+        (!token || !dependencies.authorizationStore.authenticateApiKey(token))
+      )
         return reply
           .status(401)
           .send(errorBody("API_KEY_REQUIRED", "A valid API key is required."));
@@ -121,11 +130,14 @@ export function registerWorkflowCatalogRoutes(
         ? decodeHistoryCursor(request.query.cursor)
         : undefined;
       const prefix = `${encodeURIComponent(workflow.origin.sourceId)}:${encodeURIComponent(workflow.manifest.id)}:`;
-      const page = await runStore.findTerminalByWorkflowReferencePrefix(
-        prefix,
-        limit + 1,
-        cursor,
-      );
+      const page = (
+        await runStore.findTerminalByWorkflowReferencePrefix(
+          prefix,
+          limit + 1,
+          cursor,
+          viewer,
+        )
+      ).filter((run) => ownsResource(viewer, run));
       const hasMore = page.length > limit;
       const runs = hasMore ? page.slice(0, limit) : page;
       const last = runs.at(-1);

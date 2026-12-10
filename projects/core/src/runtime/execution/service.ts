@@ -27,6 +27,7 @@ import type {
   WorkflowRunResult,
 } from "../../workflow/contracts";
 import type { MemoryCatalog } from "../../memory/catalog";
+import { resourceOwner } from "../../permissions/owner";
 import type { WorkflowCatalog } from "../../workflow/catalog";
 import type {
   LaunchAuthorization,
@@ -406,6 +407,7 @@ export interface WorkflowExecutionServiceOptions {
   workflowCatalog: WorkflowCatalog;
   workflowCheckpointStore: WorkflowCheckpointStore;
   memoryCatalog?: MemoryCatalog;
+  isolateResources?: boolean;
   secretResolver: SecretResolver;
   httpPolicy: HttpRequestPolicy;
   httpTransport?: HttpTransport;
@@ -501,7 +503,7 @@ export class WorkflowExecutionService {
       modelCatalog,
       toolsetCatalog,
       workflowCheckpointStore: this.dependencies.workflowCheckpointStore,
-      memoryCatalog: this.dependencies.memoryCatalog,
+      memoryCatalog: this.memoryFor(authorization),
       sessionId,
       workflowCatalog: this.dependencies.workflowCatalog,
       ...workflowHooks(log, workflow, {
@@ -511,14 +513,16 @@ export class WorkflowExecutionService {
       httpPolicy: this.dependencies.httpPolicy,
       httpTransport: this.dependencies.httpTransport,
       externalExecutionBroker: this.dependencies.externalExecutionBroker,
-      remoteConfiguration: this.dependencies.remoteExecutionEnabled
-        ? await this.remoteConfiguration(
-            workflow,
-            remoteToolsets,
-            remoteModels,
-            permissions,
-          )
-        : undefined,
+      remoteConfiguration:
+        this.dependencies.remoteExecutionEnabled &&
+        !authorization?.requireGrants
+          ? await this.remoteConfiguration(
+              workflow,
+              remoteToolsets,
+              remoteModels,
+              permissions,
+            )
+          : undefined,
       permissions,
       authorization,
       consentAvailable,
@@ -527,6 +531,16 @@ export class WorkflowExecutionService {
       interactionRequest,
       signal,
     };
+  }
+
+  private memoryFor(
+    authorization?: LaunchAuthorization,
+  ): MemoryCatalog | undefined {
+    const catalog = this.dependencies.memoryCatalog;
+    if (!this.dependencies.isolateResources) return catalog;
+    return catalog?.forOwner(
+      authorization?.principal && resourceOwner(authorization.principal),
+    );
   }
 
   private async remoteConfiguration(
@@ -671,7 +685,7 @@ export class WorkflowExecutionService {
           modelCatalog,
           toolsetCatalog: catalog,
           workflowCheckpointStore: this.dependencies.workflowCheckpointStore,
-          memoryCatalog: this.dependencies.memoryCatalog,
+          memoryCatalog: this.memoryFor(context.authorization),
           workflowCatalog: this.dependencies.workflowCatalog,
           secretResolver: this.dependencies.secretResolver,
           httpPolicy: this.dependencies.httpPolicy,

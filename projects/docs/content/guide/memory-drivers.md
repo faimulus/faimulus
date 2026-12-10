@@ -15,7 +15,7 @@ type: kv-json
 entrypoint: ./driver.ts
 ```
 
-The `type` must match the `type` used in `config/memories.yaml`.
+The `type` must match the `type` used in `config/memories.yaml`. The example below does not partition by owner; in [resource isolation mode](../operations/security-and-recovery.md#private-and-shared-memory), use it only for explicitly shared data.
 
 ## Driver implementation
 

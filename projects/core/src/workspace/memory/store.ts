@@ -14,6 +14,7 @@ import {
 interface MemoryConfiguration {
   type: string;
   description?: string;
+  visibility?: "private" | "shared";
   config: Record<string, unknown>;
 }
 
@@ -55,6 +56,7 @@ export class WorkspaceMemoryRegistryStore implements MemoryRegistryStore {
     const ajv = new Ajv({ allErrors: true, strict: false, useDefaults: true });
     const records: MemoryRecord[] = [];
     const instances = new Map<string, LoadedMemory>();
+    const catalog = new MemoryCatalog();
     for (const [name, configuration] of configurations) {
       let driver;
       try {
@@ -99,11 +101,18 @@ export class WorkspaceMemoryRegistryStore implements MemoryRegistryStore {
         config: effectiveConfig,
         memory,
       });
+      catalog.register(name, memory, {
+        shared: configuration.visibility === "shared",
+        supportsPrivateScope: driver.supportsPrivateScope === true,
+      });
       records.push({
         name,
         type: driver.type,
         kind: driver.kind,
         supportedScopes: [...driver.supportedScopes],
+        ...(configuration.visibility
+          ? { visibility: configuration.visibility }
+          : {}),
         ...(configuration.description
           ? { description: configuration.description }
           : {}),
@@ -111,13 +120,7 @@ export class WorkspaceMemoryRegistryStore implements MemoryRegistryStore {
         origin: configurationEntries.get(name)!.origin,
       });
     }
-    return new WorkspaceMemoryRegistryStore(
-      records,
-      new MemoryCatalog(
-        [...instances].map(([name, { memory }]) => [name, memory]),
-      ),
-      instances,
-    );
+    return new WorkspaceMemoryRegistryStore(records, catalog, instances);
   }
 
   /** Returns all entries currently visible to the workspace memory registry store. */
@@ -159,7 +162,7 @@ function parseMemories(
     );
     requireAllowedKeys(
       entry,
-      ["type", "description", "config"],
+      ["type", "description", "config", "visibility"],
       filename,
       `$.memories.${name}`,
     );
@@ -184,7 +187,19 @@ function parseMemories(
         `$.memories.${name}.description`,
         "must be a non-empty string",
       );
+    const visibility = entry.visibility;
+    if (
+      visibility !== undefined &&
+      visibility !== "shared" &&
+      visibility !== "private"
+    )
+      invalid(
+        filename,
+        `$.memories.${name}.visibility`,
+        "must be 'private' or 'shared'",
+      );
     result.set(name, {
+      visibility,
       type: entry.type,
       description:
         typeof entry.description === "string"

@@ -5,7 +5,20 @@ import type {
   WebhookJsonInputField,
 } from "../../workflow/manifest";
 import type { InteractionRequestSettings } from "../../workflow/contracts";
-import type { LaunchAuthorization } from "../../permissions/contracts";
+import type {
+  CapabilityGrant,
+  LaunchAuthorization,
+} from "../../permissions/contracts";
+import {
+  requirePrincipal,
+  resourceOwner,
+  type ResourcePrincipal,
+} from "../../permissions/owner";
+import {
+  entitledCapabilities,
+  launchAuthorization,
+} from "../authorization/launch";
+import { isDeepStrictEqual } from "node:util";
 import {
   type ScheduleRecord,
   type ScheduleStore,
@@ -172,6 +185,26 @@ function validatedInput(
   return record;
 }
 
+/** Fresh account, workflow and capability authorization from the host. */
+export type ScheduleAuthorizationSource = (
+  principal: ResourcePrincipal,
+  workflow: DiscoveredWorkflow,
+) => Promise<{
+  active: boolean;
+  allowed: boolean;
+  grants: readonly CapabilityGrant[];
+}>;
+
+class ScheduleAuthorizationError extends FaimulusError {
+  constructor(
+    code: string,
+    message: string,
+    category: "dependency" | "forbidden",
+  ) {
+    super(code, message, category);
+  }
+}
+
 /** Coordinates the schedule lifecycle and operations. */
 export class ScheduleService {
   private timer?: NodeJS.Timeout;
@@ -185,6 +218,8 @@ export class ScheduleService {
       runStore: RunStore;
       asyncRuns: AsyncRunService;
       pollIntervalMs?: number;
+      isolateResources?: boolean;
+      authorizationSource?: ScheduleAuthorizationSource;
       now?: () => Date;
       log: RuntimeLogger;
     },
@@ -241,6 +276,70 @@ export class ScheduleService {
     );
   }
 
+  /** Checks the current authority and intersects its grants with the original consent. */
+  async authorize(
+    workflow: DiscoveredWorkflow,
+    principal: ResourcePrincipal,
+    consent?: readonly CapabilityGrant[],
+  ): Promise<LaunchAuthorization> {
+    if (principal.type === "channel")
+      throw new ScheduleAuthorizationError(
+        "SCHEDULE_PRINCIPAL_INVALID",
+        "Schedules require a user or an explicit service identity.",
+        "forbidden",
+      );
+    let decision;
+    try {
+      decision = await this.options.authorizationSource?.(principal, workflow);
+    } catch {
+      // Do not surface private upstream errors, response bodies, or credentials.
+    }
+    if (!decision)
+      throw new ScheduleAuthorizationError(
+        "SCHEDULE_AUTHORITY_UNAVAILABLE",
+        "Current schedule authorization could not be verified.",
+        "dependency",
+      );
+    if (!decision.active || !decision.allowed)
+      throw new ScheduleAuthorizationError(
+        "SCHEDULE_EXECUTION_DENIED",
+        "The account is inactive or is no longer allowed to schedule this workflow.",
+        "forbidden",
+      );
+
+    const capabilities = workflow.manifest.permissions?.tools ?? [];
+    const requestedIds = new Set(
+      workflow.manifest.schedule?.authorization?.grants ?? [],
+    );
+    for (const capability of capabilities)
+      if (capability.required) requestedIds.add(capability.id);
+    const current = entitledCapabilities(
+      capabilities,
+      decision.grants.filter((grant) => grant.arguments !== false),
+    );
+    const entitled = consent ? entitledCapabilities(current, consent) : current;
+    if (
+      [...requestedIds].some(
+        (id) => !entitled.some((capability) => capability.id === id),
+      )
+    )
+      throw new ScheduleAuthorizationError(
+        "SCHEDULE_CAPABILITY_DENIED",
+        "A required capability no longer has current entitlement and schedule consent.",
+        "forbidden",
+      );
+
+    return {
+      ...launchAuthorization({
+        trigger: "schedule",
+        principal,
+        capabilities: entitled,
+        grantIds: [...requestedIds],
+      }),
+      requireGrants: true,
+    };
+  }
+
   /** Creates  through the schedule service. */
   create(values: {
     workflowId: string;
@@ -262,8 +361,12 @@ export class ScheduleService {
     )
       fail("One-time schedules must be in the future");
     if (values.timing.type === "interval") intervalMs(values.timing);
+    const owner = this.options.isolateResources
+      ? resourceOwner(requirePrincipal(values.authorization?.principal))
+      : undefined;
     const schedule = this.options.store.create({
       ...values,
+      owner,
       input,
       nextRunAt: next,
     });
@@ -336,6 +439,7 @@ export class ScheduleService {
     try {
       const now = this.now();
       for (const schedule of this.options.store.due(now.toISOString())) {
+        if (this.options.isolateResources && !schedule.owner) continue;
         try {
           const workflow = this.workflows.get(schedule.workflowId);
           if (!workflow?.manifest.schedule) {
@@ -355,6 +459,7 @@ export class ScheduleService {
           const active = await this.options.runStore.findActiveByScheduleId(
             schedule.id,
           );
+          if (!this.isCurrent(schedule, workflow)) continue;
           if (active.length) {
             this.options.store.markTriggered(schedule.id, {
               nextRunAt: next,
@@ -371,21 +476,50 @@ export class ScheduleService {
             );
             continue;
           }
-          const run = await this.options.asyncRuns.enqueue({
+          let authorization = schedule.authorization;
+          if (this.options.isolateResources) {
+            const principal = requirePrincipal(authorization?.principal);
+            if (resourceOwner(principal) !== schedule.owner) continue;
+            try {
+              authorization = await this.authorize(
+                workflow,
+                principal,
+                authorization?.grants ?? [],
+              );
+            } catch (error) {
+              if (!(error instanceof ScheduleAuthorizationError)) throw error;
+              if (this.isCurrent(schedule, workflow))
+                this.options.store.markTriggered(schedule.id, {
+                  nextRunAt: next,
+                  skipped: true,
+                  error: describeError(error),
+                });
+              continue;
+            }
+            if (!this.isCurrent(schedule, workflow)) continue;
+          }
+          const values = {
             workflowReference: workflowReferenceKey(workflow),
             input: schedule.input,
             requestId: `schedule:${schedule.id}:${schedule.nextRunAt}`,
             scheduleId: schedule.id,
             scheduledFor: schedule.nextRunAt,
+            sourceKey: this.options.isolateResources
+              ? JSON.stringify(["schedule", schedule.id, schedule.nextRunAt])
+              : undefined,
             permissions: workflow.manifest.permissions?.tools ?? [],
-            authorization: schedule.authorization,
+            authorization,
             interactionRequest: schedule.interactionRequest,
-          });
-          this.options.store.markTriggered(schedule.id, {
-            nextRunAt: next,
-            runId: run.id,
-            skipped: false,
-          });
+          };
+          const run = this.options.isolateResources
+            ? await this.options.asyncRuns.enqueueValidated(values)
+            : await this.options.asyncRuns.enqueue(values);
+          if (isDeepStrictEqual(this.options.store.find(schedule.id), schedule))
+            this.options.store.markTriggered(schedule.id, {
+              nextRunAt: next,
+              runId: run.id,
+              skipped: false,
+            });
           this.options.log.info(
             {
               scheduleId: schedule.id,
@@ -403,7 +537,8 @@ export class ScheduleService {
             message: "The scheduled run could not be queued.",
             includeDiagnostics: true,
           });
-          this.options.store.recordError(schedule.id, failure);
+          if (isDeepStrictEqual(this.options.store.find(schedule.id), schedule))
+            this.options.store.recordError(schedule.id, failure);
           this.options.log.error(
             {
               err: error,
@@ -418,6 +553,16 @@ export class ScheduleService {
     } finally {
       this.ticking = false;
     }
+  }
+
+  private isCurrent(
+    schedule: ScheduleRecord,
+    workflow: DiscoveredWorkflow,
+  ): boolean {
+    return (
+      this.workflows.get(schedule.workflowId) === workflow &&
+      isDeepStrictEqual(this.options.store.find(schedule.id), schedule)
+    );
   }
 
   private schedulable(id: string): DiscoveredWorkflow {

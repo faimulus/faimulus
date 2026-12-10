@@ -32,6 +32,11 @@ import {
 } from "../execution/logging";
 import type { RuntimeLogger } from "../logging";
 import { FaimulusError } from "../../errors";
+import {
+  ownsResource,
+  requirePrincipal,
+  resourceOwner,
+} from "../../permissions/owner";
 import type { DiscoveredWorkflow } from "../../workflow/manifest";
 
 export interface RunEventPublisher {
@@ -67,6 +72,7 @@ export interface AsyncRunServiceOptions {
   callbackResolveHostname?: (hostname: string) => Promise<readonly string[]>;
   retentionDays: number;
   applicationEvents?: ApplicationEventPublisher;
+  isolateResources?: boolean;
 }
 
 /** Coordinates the async run lifecycle and operations. */
@@ -121,6 +127,7 @@ export class AsyncRunService {
   constructor(private readonly options: AsyncRunServiceOptions) {
     this.dispatcher = new AsyncDispatcher({
       store: options.store,
+      ownedOnly: options.isolateResources,
       concurrency: options.concurrency,
       callbackAllowedHosts: options.callbackAllowedHosts,
       callbackSecret: options.callbackSecret,
@@ -202,7 +209,7 @@ export class AsyncRunService {
   async enqueueValidated(values: CreateAsyncRun): Promise<AsyncRunRecord> {
     // Persist first so the dispatcher can safely claim the run after it is woken.
     // Scheduled workflows enter the same queue here as runs created by the API.
-    const run = await this.options.store.enqueue(values);
+    const run = await this.options.store.enqueue(this.withOwner(values));
     this.options.log.info(
       {
         asyncRunId: run.id,
@@ -226,7 +233,7 @@ export class AsyncRunService {
    */
   async runInline(values: CreateAsyncRun): Promise<AsyncRunRecord> {
     const run = await this.options.store.enqueue({
-      ...values,
+      ...this.withOwner(values),
       requestId: `${INLINE_RUN_REQUEST_PREFIX}${values.requestId}`,
       callbackUrl: undefined,
       debug: false,
@@ -234,6 +241,21 @@ export class AsyncRunService {
     });
     await this.dispatcher.executeInline(run);
     return (await this.options.store.find(run.id)) ?? run;
+  }
+
+  private withOwner(values: CreateAsyncRun): CreateAsyncRun {
+    if (!this.options.isolateResources) return values;
+    const owner = resourceOwner(
+      requirePrincipal(values.authorization?.principal),
+    );
+    return {
+      ...values,
+      owner,
+      sourceKey:
+        values.sourceKey === undefined
+          ? undefined
+          : JSON.stringify([owner, values.sourceKey]),
+    };
   }
 
   /** Releases the current debug pause for the requested run. */
@@ -279,6 +301,7 @@ export class AsyncRunService {
       this.options.applicationEvents?.publish("interaction-request.resolved", {
         requestId: run.continuationId,
         runId: run.id,
+        ...(run.owner === undefined ? {} : { owner: run.owner }),
         cancelled: true,
         private: pending.private,
         broadcasted: pending.broadcasted,
@@ -305,6 +328,7 @@ export class AsyncRunService {
           {
             requestId: interactionRequest.continuationId,
             runId: run.id,
+            ...(run.owner === undefined ? {} : { owner: run.owner }),
             scheduleId: run.scheduleId,
             questions: interactionQuestions(
               interactionRequest.checkpoint.request,
@@ -332,17 +356,28 @@ export class AsyncRunService {
     id: string,
     response: unknown,
     channel?: { integrationId: string; channelInstanceId: string },
+    owner?: string,
   ): Promise<AsyncRunRecord> {
-    const pending = (await this.options.store.interactionRequests()).find(
-      (item) => item.continuationId === id,
-    );
-    if (!pending && this.resolvedInteractionRequests.has(id))
+    const pending = (
+      await this.options.store.interactionRequests(
+        this.options.isolateResources ? owner : undefined,
+      )
+    ).find((item) => item.continuationId === id);
+    if (
+      !this.options.isolateResources &&
+      !pending &&
+      this.resolvedInteractionRequests.has(id)
+    )
       throw new FaimulusError(
         "INTERACTION_REQUEST_CONFLICT",
         "Interaction request was already resolved.",
         "conflict",
       );
-    if (!pending)
+    if (
+      !pending ||
+      (this.options.isolateResources &&
+        (!owner || !ownsResource(owner, pending.run)))
+    )
       throw new FaimulusError(
         "INTERACTION_REQUEST_NOT_FOUND",
         "Interaction request was not found.",
@@ -454,7 +489,8 @@ export class AsyncRunService {
             ? result.finalEnvelope.continuationId
             : undefined,
       });
-      this.resolvedInteractionRequests.add(id);
+      if (!this.options.isolateResources)
+        this.resolvedInteractionRequests.add(id);
       await this.options.store.deleteInteractionRequest(id);
       if (claimed.broadcasted)
         this.options.applicationEvents?.publish(
@@ -462,6 +498,9 @@ export class AsyncRunService {
           {
             requestId: id,
             runId: claimed.run.id,
+            ...(claimed.run.owner === undefined
+              ? {}
+              : { owner: claimed.run.owner }),
             private: claimed.private,
             broadcasted: claimed.broadcasted,
           },
@@ -481,7 +520,8 @@ export class AsyncRunService {
     } catch (error) {
       if (error instanceof Error && error.name === "RunCancelledError") {
         await this.options.store.complete(claimed.run.id, "cancelled", {});
-        this.resolvedInteractionRequests.add(id);
+        if (!this.options.isolateResources)
+          this.resolvedInteractionRequests.add(id);
         await this.options.store.deleteInteractionRequest(id);
         const run = (await this.options.store.find(claimed.run.id))!;
         await this.publishSettled(run);

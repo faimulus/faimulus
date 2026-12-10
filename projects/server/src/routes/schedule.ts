@@ -4,6 +4,8 @@ import {
   entitledCapabilities,
   FaimulusError,
   launchAuthorization,
+  ownsResource,
+  requirePrincipal,
   type InteractionRequestSettings,
   type ScheduleTiming,
   type ScheduleRecord,
@@ -11,7 +13,10 @@ import {
   type ScheduleStore,
   type ScheduleService,
 } from "@faimulus/core";
-import { trustedProxyPrincipal } from "../runtime/authorization/http";
+import type {
+  IdentityHeaders,
+  ResourceAccess,
+} from "../runtime/authorization/access";
 
 interface ScheduleBody {
   workflowId: string;
@@ -65,7 +70,7 @@ const interactionRequestSchema = {
   },
 } as const;
 
-function publicSchedule(schedule: ScheduleRecord): ScheduleRecord {
+function publicSchedule({ owner: _owner, ...schedule }: ScheduleRecord) {
   if (process.env.NODE_ENV !== "production" || !schedule.error) return schedule;
   const { diagnosticMessage: _diagnosticMessage, ...error } = schedule.error;
   return { ...schedule, error };
@@ -77,30 +82,34 @@ export function registerScheduleRoutes(
   dependencies: {
     service: ScheduleService;
     store: ScheduleStore;
-    trustedIdentityHeader?: string;
+    access: ResourceAccess;
     authorizationStore: AuthorizationStore;
   },
 ): void {
   app.get("/api/scheduled-workflows", async () =>
     dependencies.service.descriptors(),
   );
-  app.get("/api/schedules", async () =>
-    dependencies.store.list().map(publicSchedule),
-  );
-  app.get<{ Params: { id: string } }>(
-    "/api/schedules/:id",
-    async (request, reply) => {
-      const schedule = dependencies.store.find(request.params.id);
-      return (
-        (schedule ? publicSchedule(schedule) : undefined) ??
-        reply.status(404).send({
-          error: {
-            code: "SCHEDULE_NOT_FOUND",
-            message: "Schedule was not found.",
-          },
-        })
+  app.get("/api/schedules", async (request) => {
+    const viewer = dependencies.access.viewer(request.headers);
+    return dependencies.store
+      .list()
+      .filter((schedule) => ownsResource(viewer, schedule))
+      .map(publicSchedule);
+  });
+
+  function ownedSchedule(id: string, headers: IdentityHeaders): ScheduleRecord {
+    const viewer = dependencies.access.viewer(headers);
+    const schedule = dependencies.store.find(id);
+    if (!ownsResource(viewer, schedule))
+      throw new FaimulusError(
+        "SCHEDULE_NOT_FOUND",
+        "Schedule was not found.",
+        "not-found",
       );
-    },
+    return schedule;
+  }
+  app.get<{ Params: { id: string } }>("/api/schedules/:id", async (request) =>
+    publicSchedule(ownedSchedule(request.params.id, request.headers)),
   );
   app.post<{ Body: ScheduleBody }>(
     "/api/schedules",
@@ -131,7 +140,7 @@ export function registerScheduleRoutes(
             interactionRequest:
               request.body.interactionRequest ??
               DEFAULT_SCHEDULE_INTERACTION_REQUEST_SETTINGS,
-            authorization: scheduleAuthorization(
+            authorization: await scheduleAuthorization(
               dependencies,
               request.body.workflowId,
               request.headers,
@@ -164,14 +173,17 @@ export function registerScheduleRoutes(
         },
       },
     },
-    async (request) =>
-      publicSchedule(
+    async (request) => {
+      ownedSchedule(request.params.id, request.headers);
+      return publicSchedule(
         dependencies.service.update(request.params.id, request.body),
-      ),
+      );
+    },
   );
   app.delete<{ Params: { id: string } }>(
     "/api/schedules/:id",
     async (request, reply) => {
+      ownedSchedule(request.params.id, request.headers);
       if (!dependencies.store.delete(request.params.id))
         return reply.status(404).send({
           error: {
@@ -185,21 +197,23 @@ export function registerScheduleRoutes(
   );
 }
 
-function scheduleAuthorization(
+async function scheduleAuthorization(
   dependencies: {
     service: ScheduleService;
     authorizationStore: AuthorizationStore;
-    trustedIdentityHeader?: string;
+    access: ResourceAccess;
   },
   workflowId: string,
   headers: Record<string, string | string[] | undefined>,
 ) {
   const workflow = dependencies.service.workflow(workflowId);
   const grantIds = workflow.manifest.schedule?.authorization?.grants ?? [];
-  const principal = trustedProxyPrincipal(
-    headers,
-    dependencies.trustedIdentityHeader,
-  );
+  const principal = dependencies.access.principal(headers);
+  if (dependencies.access.enabled)
+    return dependencies.service.authorize(
+      workflow,
+      requirePrincipal(principal),
+    );
   if (grantIds.length > 0 && !principal)
     throw new FaimulusError(
       "SCHEDULE_INVALID",

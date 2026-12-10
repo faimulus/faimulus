@@ -4,6 +4,8 @@ export interface WorkflowMemoryTarget {
   name: string;
   scope: "named" | "session";
   sessionId?: string;
+  /** Server-provided private partition. Never derived from workflow input. */
+  owner?: string;
 }
 
 export type MemoryKind = "file" | "key-value";
@@ -39,5 +41,7 @@ export interface MemoryDriverDefinition<TConfig = unknown> {
   readonly displayName: string;
   readonly configSchema: JsonSchema;
   readonly supportedScopes: readonly MemoryScope[];
+  /** Opt in only if all operations enforce a separate owner partition, including from unowned data. */
+  readonly supportsPrivateScope?: boolean;
   createMemory(config: TConfig, context: MemoryDriverContext): Promise<Memory>;
 }

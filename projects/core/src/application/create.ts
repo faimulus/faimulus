@@ -376,6 +376,7 @@ async function composeApplication(
     modelCatalog: options.modelCatalog,
     baseToolsetCatalog: options.toolsetCatalog ?? new ToolsetCatalog(),
     workflowCheckpointStore: checkpointStore,
+    isolateResources: options.isolateResources,
     secretResolver,
     httpPolicy: options.httpPolicy ?? {
       allowHttp: true,
@@ -493,6 +494,7 @@ async function composeApplication(
           channels.sharedPermissions.approvedForInstance(instanceId)
       : undefined,
     store: runs,
+    isolateResources: options.isolateResources,
     eventHub: runEvents,
     execution: (reference) => runtimeForReference(reference).execution,
     workflowRoot: workflowsRoot,
@@ -550,6 +552,8 @@ async function composeApplication(
   const scheduler = new ScheduleService({
     discoveredWorkflows: initialWorkflows,
     store: schedules,
+    isolateResources: options.isolateResources,
+    authorizationSource: options.scheduleAuthorizationSource,
     runStore: runs,
     asyncRuns,
     log: logger,
@@ -615,6 +619,7 @@ async function composeApplication(
     );
     channelClient = new LocalFaimulusClient({
       channelId,
+      isolateResources: options.isolateResources,
       workflows: () => reloadCoordinator.snapshot.workflows,
       asyncRuns,
       runStore: runs,
@@ -637,7 +642,7 @@ async function composeApplication(
       },
     );
     asyncRuns.onSettled(async (run) => {
-      if (run.integrationId !== channelId) return;
+      if (!channelClient!.owns(run)) return;
       if (
         run.status === "success" ||
         run.status === "failure" ||

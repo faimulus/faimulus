@@ -1,4 +1,4 @@
-﻿import {
+import {
   DEFAULT_INTERACTION_REQUEST_SETTINGS,
   envelopeErrorCode,
   envelopeErrorMessage,
@@ -6,6 +6,7 @@
   isDependencyFailure,
   parseInteractionBooleanHeader,
   toPublicRun,
+  ownsResource,
   launchAuthorization,
   type AsyncRunRecord,
   type AuthorizationStore,
@@ -18,7 +19,7 @@
 } from "@faimulus/core";
 import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import { errorBody } from "../../http/errors";
-import { trustedProxyPrincipal } from "../../runtime/authorization/http";
+import type { ResourceAccess } from "../../runtime/authorization/access";
 import { webhookDescriptor, workflowGraphDescriptor } from "./descriptors";
 import { FaimulusError } from "@faimulus/core";
 import {
@@ -34,7 +35,7 @@ export interface WebhookRouteDependencies {
   workflows: () => readonly DiscoveredWorkflow[];
   runStore: RunStore;
   authorizationStore: AuthorizationStore;
-  trustedIdentityHeader?: string;
+  access: ResourceAccess;
   environment?: Record<string, string | undefined>;
 }
 
@@ -78,15 +79,19 @@ export function registerWebhookRoutes(
         return reply
           .status(404)
           .send(errorBody("WORKFLOW_NOT_FOUND", "Workflow was not found."));
+      const viewer = dependencies.access.viewer(request.headers);
       const runs = await runStore.findActiveByWorkflowReference(
         workflowReferenceKey(workflow),
         true,
+        viewer,
       );
-      return runs.map((run: AsyncRunRecord) =>
-        toPublicRun(run, undefined, {
-          includeDiagnostics: process.env.NODE_ENV !== "production",
-        }),
-      );
+      return runs
+        .filter((run) => ownsResource(viewer, run))
+        .map((run: AsyncRunRecord) =>
+          toPublicRun(run, undefined, {
+            includeDiagnostics: process.env.NODE_ENV !== "production",
+          }),
+        );
     },
   );
 
@@ -118,7 +123,11 @@ export function registerWebhookRoutes(
         typeof bearer === "string" && bearer.startsWith("Bearer ")
           ? bearer.slice(7)
           : undefined;
-      if (!token || !dependencies.authorizationStore.authenticateApiKey(token))
+      const viewer = dependencies.access.viewer(request.headers);
+      if (
+        !dependencies.access.enabled &&
+        (!token || !dependencies.authorizationStore.authenticateApiKey(token))
+      )
         return reply
           .status(401)
           .send(errorBody("API_KEY_REQUIRED", "A valid API key is required."));
@@ -128,11 +137,14 @@ export function registerWebhookRoutes(
         ? decodeHistoryCursor(request.query.cursor)
         : undefined;
       const prefix = `${encodeURIComponent(workflow.origin.sourceId)}:${encodeURIComponent(workflow.manifest.id)}:`;
-      const page = await runStore.findTerminalByWorkflowReferencePrefix(
-        prefix,
-        limit + 1,
-        cursor,
-      );
+      const page = (
+        await runStore.findTerminalByWorkflowReferencePrefix(
+          prefix,
+          limit + 1,
+          cursor,
+          viewer,
+        )
+      ).filter((run) => ownsResource(viewer, run));
       const hasMore = page.length > limit;
       const runs = hasMore ? page.slice(0, limit) : page;
       const last = runs.at(-1);
@@ -191,10 +203,10 @@ export function registerWebhookRoutes(
           .send(errorBody("API_KEY_REQUIRED", "A valid API key is required."));
       const authorization = launchAuthorization({
         trigger: "webhook",
-        principal: trustedProxyPrincipal(
-          request.headers,
-          dependencies.trustedIdentityHeader,
-        ) ?? { id: apiKey.principalId, type: "service" },
+        principal: dependencies.access.principal(request.headers) ?? {
+          id: apiKey.principalId,
+          type: "service",
+        },
         capabilities: workflow.manifest.permissions?.tools ?? [],
       });
       const privateSetting = parseInteractionBooleanHeader(

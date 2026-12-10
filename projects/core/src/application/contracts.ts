@@ -43,7 +43,10 @@ import type { RuntimeLeaseStore } from "../runtime/leases";
 import type { RuntimeLogger } from "../runtime/logging";
 import type { RunStore } from "../runtime/runs/model";
 import type { AsyncRunService } from "../runtime/runs/service";
-import type { ScheduleService } from "../runtime/schedule/service";
+import type {
+  ScheduleService,
+  ScheduleAuthorizationSource,
+} from "../runtime/schedule/service";
 import type { ScheduleStore } from "../runtime/schedule/store";
 import type { RuntimeStores } from "../runtime/storage";
 import type { McpOAuthService } from "../runtime/toolsets/mcp/oauth";
@@ -66,6 +69,8 @@ export interface CreateFaimulusApplicationOptions {
   mcpOAuthEncryptionKey?: string;
   mcpOAuthRedirectUri?: string;
   apiKeys?: readonly ConfiguredApiKey[];
+  isolateResources?: boolean;
+  scheduleAuthorizationSource?: ScheduleAuthorizationSource;
   logger?: RuntimeLogger;
   onDriverIssue?: (issue: WorkspaceDriverIssue) => void;
   modelCatalog?: AiModelCatalog;
