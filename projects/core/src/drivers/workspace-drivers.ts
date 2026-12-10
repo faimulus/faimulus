@@ -63,7 +63,6 @@ export interface LoadWorkspaceDriversOptions {
   onIssue?: (issue: WorkspaceDriverIssue) => void;
   origin?: WorkspaceOrigin;
   acceptDriver?: (kind: DriverKind, type: string) => boolean;
-  kinds?: readonly DriverKind[];
   cache?: WorkspaceDriverCache;
 }
 
@@ -112,11 +111,10 @@ export class WorkspaceDriverCache {
 /** Reads valid driver manifests without compiling or loading their packages. */
 export async function discoverWorkspaceDriverClaims(
   workspaceRoot: string,
-  kinds: readonly DriverKind[] = KINDS,
 ): Promise<Array<{ kind: DriverKind; type: string }>> {
   const claims: Array<{ kind: DriverKind; type: string }> = [];
   const driversRoot = path.join(workspaceRoot, "drivers");
-  for (const kind of kinds) {
+  for (const kind of KINDS) {
     const kindDirectory = path.join(driversRoot, kind);
     let entries;
     try {
@@ -158,7 +156,6 @@ export async function loadWorkspaceDrivers(
     options.dependencyRoot,
     (value) => report(value, issues, options.onIssue),
     options.acceptDriver,
-    options.kinds ?? KINDS,
   );
   if (!packages.length)
     return { providers: [], memories: [], channels: [], issues };
@@ -343,10 +340,9 @@ async function discoverPackages(
   dependencyRoot: string | undefined,
   onIssue: LoadWorkspaceDriversOptions["onIssue"],
   acceptDriver: LoadWorkspaceDriversOptions["acceptDriver"],
-  kinds: readonly DriverKind[],
 ): Promise<DriverPackage[]> {
   const packages: DriverPackage[] = [];
-  for (const kind of kinds) {
+  for (const kind of KINDS) {
     const kindDirectory = path.join(driversRoot, kind);
     let entries;
     try {

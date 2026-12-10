@@ -11,6 +11,10 @@ export class WorkspaceReloadCoordinator<TSnapshot, TScope = undefined> {
     ) => Promise<TSnapshot>,
     private readonly commit: (snapshot: TSnapshot) => void,
     private readonly onPublished?: (snapshot: TSnapshot) => void,
+    private readonly transition?: (
+      candidate: TSnapshot,
+      publish: () => void,
+    ) => Promise<void>,
   ) {}
 
   get snapshot(): TSnapshot {
@@ -27,10 +31,14 @@ export class WorkspaceReloadCoordinator<TSnapshot, TScope = undefined> {
     const previous = this.pending?.promise ?? Promise.resolve();
     const promise = previous
       .then(prepare, prepare)
-      .then((candidate) => {
-        this.commit(candidate);
-        this.currentSnapshot = candidate;
-        this.onPublished?.(candidate);
+      .then(async (candidate) => {
+        const publish = () => {
+          this.commit(candidate);
+          this.currentSnapshot = candidate;
+          this.onPublished?.(candidate);
+        };
+        if (this.transition) await this.transition(candidate, publish);
+        else publish();
         return candidate;
       })
       .finally(() => {

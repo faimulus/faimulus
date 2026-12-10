@@ -65,6 +65,40 @@ export class ChannelRuntimeError extends FaimulusError {
   }
 }
 
+export class ChannelDriverReloadError extends Error {
+  constructor(
+    readonly details: {
+      reason: "driver-in-use" | "invalid-configuration" | "transition-failed";
+      instanceId: string;
+      unavailableInstances?: readonly string[];
+    },
+    cause?: unknown,
+  ) {
+    super("Could not reload channel drivers.", { cause });
+  }
+}
+
+const LIFECYCLE = Symbol("channel lifecycle");
+type ChannelOperation = string | typeof LIFECYCLE;
+interface ChannelIngress {
+  paused: boolean;
+  pending: Set<Promise<unknown>>;
+}
+
+interface ChannelActivation {
+  published: boolean;
+  statuses: Map<string, ChannelStatus>;
+  listWorkflows?: FaimulusClient["workflows"];
+  holdLeaseOnFailure?: boolean;
+}
+
+interface ActiveChannel {
+  ingress: ChannelIngress;
+  instance: ChannelInstance;
+  controller: AbortController;
+  config: JsonObject;
+}
+
 /** Implements channel runtime. */
 export class ChannelRuntime {
   private readonly ajv = new Ajv({
@@ -72,12 +106,12 @@ export class ChannelRuntime {
     strict: false,
     useDefaults: true,
   });
-  private readonly drivers: ReadonlyMap<string, ChannelDriverDefinition>;
+  private drivers: ReadonlyMap<string, ChannelDriverDefinition>;
+  private started = false;
   private readonly validators = new Map<string, ValidateFunction>();
-  private readonly instances = new Map<string, ChannelInstance>();
-  private readonly controllers = new Map<string, AbortController>();
+  private readonly instances = new Map<string, ActiveChannel>();
   private readonly statuses = new Map<string, ChannelStatus>();
-  private readonly operations = new Map<string, Promise<void>>();
+  private readonly operations = new Map<ChannelOperation, Promise<void>>();
   private readonly leaseTimers = new Map<string, NodeJS.Timeout>();
 
   constructor(
@@ -88,9 +122,7 @@ export class ChannelRuntime {
     private readonly log: RuntimeLogger,
     private readonly leases?: ChannelRuntimeLeaseOptions,
   ) {
-    this.drivers = new Map(drivers.map((driver) => [driver.type, driver]));
-    if (this.drivers.size !== drivers.length)
-      throw new ChannelRuntimeError("Channel driver types must be unique");
+    this.drivers = driverMap(drivers);
   }
 
   /** Performs the driver catalog operation for the channel runtime. */
@@ -98,71 +130,197 @@ export class ChannelRuntime {
     return [...this.drivers.values()];
   }
 
+  /**
+   * Makes the new catalog visible only after all affected instances start.
+   * The workspace publication runs under the same per-instance locks.
+   */
+  async reloadDrivers(
+    drivers: readonly ChannelDriverDefinition[],
+    publish: () => void,
+    listWorkflows?: FaimulusClient["workflows"],
+  ): Promise<void> {
+    const next = driverMap(drivers);
+    await this.serialized(LIFECYCLE, async () => {
+      const previous = this.drivers;
+      const records = this.store
+        .instances()
+        .filter(({ type }) => previous.get(type) !== next.get(type));
+      const changes = records.map((record) => {
+        const driver = next.get(record.type);
+        if (!driver)
+          throw new ChannelDriverReloadError({
+            reason: "driver-in-use",
+            instanceId: record.id,
+          });
+        let config: JsonObject;
+        try {
+          config = this.validatedConfig(driver, structuredClone(record.config));
+        } catch (cause) {
+          throw new ChannelDriverReloadError(
+            { reason: "invalid-configuration", instanceId: record.id },
+            cause,
+          );
+        }
+        return { record, driver, config };
+      });
+      const ids = records.map(({ id }) => id);
+      await this.withPausedIngress(ids, () =>
+        this.serialized(ids, async () => {
+          const activation: ChannelActivation = {
+            published: false,
+            statuses: new Map(),
+            listWorkflows,
+            holdLeaseOnFailure: true,
+          };
+          const attempted: Array<{
+            record: ChannelInstanceRecord;
+            priorConfig?: JsonObject;
+            priorStatus?: ChannelStatus;
+          }> = [];
+          let failedInstance: string | undefined;
+          try {
+            for (const { record, driver, config } of changes) {
+              const active = this.activeChannel(record.id);
+              if (!record.enabled || (!this.started && !active)) continue;
+              failedInstance = record.id;
+              attempted.push({
+                record,
+                priorConfig: active?.config,
+                priorStatus: this.statuses.get(record.id),
+              });
+              await this.stopInstance(record.id, true);
+              await this.startInstance(
+                { ...record, config },
+                driver,
+                activation,
+              );
+            }
+            failedInstance = attempted.find(
+              ({ record }) =>
+                !this.activeChannel(record.id) ||
+                !canActivate(activation.statuses.get(record.id)),
+            )?.record.id;
+            if (failedInstance)
+              throw new Error("Channel stopped before activation");
+            this.drivers = next;
+            publish();
+            this.activate(activation);
+          } catch (cause) {
+            this.drivers = previous;
+            const restoring: ChannelActivation = {
+              published: false,
+              statuses: new Map(),
+            };
+            const unavailableInstances: string[] = [];
+            for (const {
+              record,
+              priorConfig,
+              priorStatus,
+            } of attempted.reverse()) {
+              try {
+                await this.stopInstance(record.id, priorConfig !== undefined);
+                if (priorConfig)
+                  await this.startInstance(
+                    { ...record, config: priorConfig },
+                    previous.get(record.type),
+                    restoring,
+                  );
+                else if (priorStatus) this.statuses.set(record.id, priorStatus);
+                else this.statuses.delete(record.id);
+              } catch (error) {
+                unavailableInstances.push(record.id);
+                this.failed(
+                  record.id,
+                  "The previous channel driver could not be restored.",
+                );
+                this.log.error(
+                  { instanceId: record.id, err: error },
+                  "channel driver rollback failed",
+                );
+              }
+            }
+            this.activate(restoring);
+            if (!failedInstance && !unavailableInstances.length) throw cause;
+            throw new ChannelDriverReloadError(
+              {
+                reason: "transition-failed",
+                instanceId: failedInstance ?? unavailableInstances[0],
+                ...(unavailableInstances.length
+                  ? { unavailableInstances }
+                  : {}),
+              },
+              cause,
+            );
+          }
+        }),
+      );
+    });
+  }
+
   /** Starts the channel runtime and its background processing. */
   async start(): Promise<void> {
-    this.log.info(
-      {
-        component: "channel-runtime",
-        instanceCount: this.store.instances().length,
-        driverCount: this.drivers.size,
-      },
-      "channel runtime starting",
-    );
-    await Promise.all(
-      this.store.instances().map((record) => this.rebuild(record)),
-    );
-    this.log.info(
-      {
-        component: "channel-runtime",
-        runningInstanceCount: this.instances.size,
-      },
-      "channel runtime started",
-    );
+    await this.serialized(LIFECYCLE, async () => {
+      const records = this.store.instances();
+      this.log.info(
+        {
+          component: "channel-runtime",
+          instanceCount: records.length,
+          driverCount: this.drivers.size,
+        },
+        "channel runtime starting",
+      );
+      await Promise.all(records.map((record) => this.rebuild(record)));
+      this.started = true;
+      this.log.info(
+        {
+          component: "channel-runtime",
+          runningInstanceCount: this.instances.size,
+        },
+        "channel runtime started",
+      );
+    });
   }
 
   /** Stops the channel runtime and waits for active work to settle. */
   async stop(): Promise<void> {
-    const results = await Promise.allSettled(
-      [...this.instances.keys()].map((id) =>
-        this.serialized(id, () => this.stopInstance(id)),
-      ),
-    );
-    for (const result of results)
-      if (result.status === "rejected")
-        this.log.error(
-          { component: "channel-runtime", err: result.reason },
-          "channel instance failed to stop",
-        );
-    this.log.info(
-      {
-        component: "channel-runtime",
-        failureCount: results.filter((result) => result.status === "rejected")
-          .length,
-      },
-      "channel runtime stopped",
-    );
-    const failures = results
-      .filter((result) => result.status === "rejected")
-      .map((result) => result.reason);
-    if (failures.length)
-      throw new AggregateError(failures, "Channel runtime shutdown failed");
+    await this.serialized(LIFECYCLE, async () => {
+      this.started = false;
+      const results = await Promise.allSettled(
+        [...this.instances.keys()].map((id) =>
+          this.serialized(id, () => this.stopInstance(id)),
+        ),
+      );
+      // A failed stop may still hold its lease. Let it expire on shutdown
+      // rather than renewing it after the host closes the lease store.
+      for (const timer of this.leaseTimers.values()) clearInterval(timer);
+      this.leaseTimers.clear();
+      const failures = results
+        .filter((result) => result.status === "rejected")
+        .map((result) => result.reason);
+      this.log.info(
+        { component: "channel-runtime", failureCount: failures.length },
+        "channel runtime stopped",
+      );
+      if (failures.length)
+        throw new AggregateError(failures, "Channel runtime shutdown failed");
+    });
   }
 
   /** Starts one configured instance for a scoped foreground operation. */
   async startScoped(id: string): Promise<ChannelInstanceView> {
-    const record = this.store.instance(id);
-    if (!record)
-      throw new ChannelRuntimeError(
-        "Channel instance was not found",
-        "not-found",
-      );
-    await this.serialized(id, () => this.rebuild(record));
-    return this.get(id);
+    return this.serialized(LIFECYCLE, () =>
+      this.serialized(id, async () => {
+        await this.rebuild(this.record(id));
+        return this.get(id);
+      }),
+    );
   }
 
   /** Stops one scoped foreground instance and releases its lease. */
   async stopScoped(id: string): Promise<void> {
-    await this.serialized(id, () => this.stopInstance(id));
+    await this.serialized(LIFECYCLE, () =>
+      this.serialized(id, () => this.stopInstance(id)),
+    );
   }
 
   /** Returns all entries currently visible to the channel runtime. */
@@ -172,16 +330,10 @@ export class ChannelRuntime {
 
   /** Returns the requested entry from the channel runtime. */
   get(id: string): ChannelInstanceView {
-    const record = this.store.instance(id);
-    if (!record)
-      throw new ChannelRuntimeError(
-        "Channel instance was not found",
-        "not-found",
-      );
-    return this.view(record);
+    return this.view(this.record(id));
   }
 
-  /** Creates  through the channel runtime. */
+  /** Creates and starts a channel instance. */
   async create(values: {
     id: string;
     type: string;
@@ -189,55 +341,55 @@ export class ChannelRuntime {
     config: JsonObject;
   }): Promise<ChannelInstanceView> {
     validateIdentifier(values.id, "instance id");
-    const driver = this.driver(values.type);
-    if (this.store.instance(values.id))
-      throw new ChannelRuntimeError(
-        "Channel instance id already exists",
-        "conflict",
-      );
-    const config = this.validatedConfig(driver, values.config);
-    const record = this.store.createInstance({ ...values, config });
-    await this.serialized(record.id, () => this.rebuild(record));
-    return this.get(record.id);
+    return this.serialized(LIFECYCLE, () =>
+      this.serialized(values.id, async () => {
+        const driver = this.driver(values.type);
+        if (this.store.instance(values.id))
+          throw new ChannelRuntimeError(
+            "Channel instance id already exists",
+            "conflict",
+          );
+        const config = this.validatedConfig(driver, values.config);
+        const record = this.store.createInstance({ ...values, config });
+        await this.rebuild(record);
+        return this.get(record.id);
+      }),
+    );
   }
 
-  /** Updates  through the channel runtime. */
+  /** Updates a channel instance and restarts it with the new configuration. */
   async update(
     id: string,
     values: { enabled: boolean; config: JsonObject },
   ): Promise<ChannelInstanceView> {
-    const current = this.store.instance(id);
-    if (!current)
-      throw new ChannelRuntimeError(
-        "Channel instance was not found",
-        "not-found",
-      );
-    const config = this.validatedConfig(
-      this.driver(current.type),
-      values.config,
+    return this.serialized(LIFECYCLE, () =>
+      this.serialized(id, async () => {
+        const current = this.record(id);
+        const config = this.validatedConfig(
+          this.driver(current.type),
+          values.config,
+        );
+        const record = this.store.updateInstance(id, { ...values, config })!;
+        await this.rebuild(record);
+        return this.get(id);
+      }),
     );
-    const record = this.store.updateInstance(id, { ...values, config })!;
-    await this.serialized(id, () => this.rebuild(record));
-    return this.get(id);
   }
 
-  /** Deletes  from the channel runtime. */
+  /** Stops and deletes a channel instance. */
   async delete(id: string): Promise<void> {
-    const record = this.store.instance(id);
-    if (!record)
-      throw new ChannelRuntimeError(
-        "Channel instance was not found",
-        "not-found",
-      );
-    await this.serialized(id, async () => {
-      await this.stopInstance(id);
-      await fs.rm(this.driverDataDirectory(record), {
-        recursive: true,
-        force: true,
-      });
-      this.store.deleteInstance(id);
-      this.statuses.delete(id);
-    });
+    await this.serialized(LIFECYCLE, () =>
+      this.serialized(id, async () => {
+        const record = this.record(id);
+        await this.stopInstance(id);
+        await fs.rm(this.driverDataDirectory(record), {
+          recursive: true,
+          force: true,
+        });
+        this.store.deleteInstance(id);
+        this.statuses.delete(id);
+      }),
+    );
   }
 
   /** Executes an operator action through the channel runtime. */
@@ -267,7 +419,7 @@ export class ChannelRuntime {
         if (!validate(input ?? null))
           throw new ChannelRuntimeError(this.validationMessage(validate));
       }
-      const instance = this.instances.get(id);
+      const instance = this.activeChannel(id)?.instance;
       if (!instance?.executeAction)
         throw new ChannelRuntimeError(
           "Channel action is unavailable",
@@ -288,7 +440,7 @@ export class ChannelRuntime {
       throw new ChannelRuntimeError("Callback has no channel instance id");
     return this.serialized(instanceId, async () => {
       if (this.store.hasCompletion(instanceId, completion.runId)) return false;
-      const instance = this.instances.get(instanceId);
+      const instance = this.activeChannel(instanceId)?.instance;
       if (!this.store.instance(instanceId))
         throw new ChannelRuntimeError(
           "Callback channel instance was not found",
@@ -319,7 +471,7 @@ export class ChannelRuntime {
       );
     return this.serialized(instanceId, async () => {
       if (this.store.hasEvent(instanceId, request.requestId)) return false;
-      const instance = this.instances.get(instanceId);
+      const instance = this.activeChannel(instanceId)?.instance;
       if (!this.store.instance(instanceId))
         throw new ChannelRuntimeError(
           "Interaction request channel instance was not found",
@@ -365,7 +517,7 @@ export class ChannelRuntime {
         request.message,
         "message",
       );
-      const instance = this.instances.get(id);
+      const instance = this.activeChannel(id)?.instance;
       if (!instance?.sendMessage)
         throw new ChannelRuntimeError(
           "Channel instance is not running",
@@ -391,6 +543,22 @@ export class ChannelRuntime {
       });
       return;
     }
+    await this.startInstance(record, this.drivers.get(record.type));
+  }
+
+  private async startInstance(
+    record: ChannelInstanceRecord,
+    driver: ChannelDriverDefinition | undefined,
+    activation?: ChannelActivation,
+  ): Promise<void> {
+    if (!driver) {
+      this.failed(
+        record.id,
+        `Channel driver '${record.type}' is not installed`,
+      );
+      if (activation) throw new Error("Channel driver is not installed");
+      return;
+    }
     if (this.leases) {
       const lease = this.leases.store.acquire(
         "channel",
@@ -405,89 +573,166 @@ export class ChannelRuntime {
         );
       this.startLeaseRenewal(record.id);
     }
-    const driver = this.drivers.get(record.type);
-    if (!driver) {
-      this.failed(
-        record.id,
-        `Channel driver '${record.type}' is not installed`,
-      );
-      return;
-    }
     const controller = new AbortController();
     const driverDataDirectory = this.driverDataDirectory(record);
-    await fs.mkdir(driverDataDirectory, { recursive: true });
     const logger = this.driverLogger(record.id, record.type);
+    const ingress: ChannelIngress = { paused: false, pending: new Set() };
+    const reportStatus = (status: ChannelStatus) => {
+      if (controller.signal.aborted) return;
+      if (activation?.published === false)
+        activation.statuses.set(record.id, status);
+      else this.statuses.set(record.id, status);
+    };
+    const fromDriver = <T>(operation: () => Promise<T>): Promise<T> => {
+      if (
+        controller.signal.aborted ||
+        ingress.paused ||
+        activation?.published === false
+      )
+        return Promise.reject(
+          new ChannelRuntimeError(
+            "Channel instance is not accepting messages",
+            "conflict",
+          ),
+        );
+      const task = Promise.resolve().then(operation);
+      ingress.pending.add(task);
+      return task.finally(() => ingress.pending.delete(task));
+    };
     try {
       this.statuses.set(record.id, {
         state: "starting",
         updatedAt: new Date().toISOString(),
       });
+      await fs.mkdir(driverDataDirectory, { recursive: true });
       const instance = driver.createChannel({
         instanceId: record.id,
-        config: record.config,
+        config: structuredClone(record.config),
         store: this.store.scopedStore(record.id),
         secrets: this.store.scopedSecrets(record.id),
         dataDirectory: driverDataDirectory,
         signal: controller.signal,
         log: logger,
-        listWorkflows: () => this.faimulus.workflows(),
-        submitMessage: (request) => this.faimulus.submit(record.id, request),
+        listWorkflows: () =>
+          activation?.published === false && activation.listWorkflows
+            ? activation.listWorkflows()
+            : this.faimulus.workflows(),
+        submitMessage: (request) =>
+          fromDriver(() => this.faimulus.submit(record.id, request)),
         resolveInteractionRequest: (requestId, response) =>
-          this.faimulus.resolve(record.id, requestId, response),
+          fromDriver(() =>
+            this.faimulus.resolve(record.id, requestId, response),
+          ),
         publishEvent: async (event) => {
           logger.info("Channel event", {
             event: event.type,
             payloadKeys: Object.keys(event.payload).slice(0, 20),
           });
         },
-        publishStatus: async (status) => {
-          this.statuses.set(record.id, status);
-        },
+        publishStatus: async (status) => reportStatus(status),
       });
-      this.controllers.set(record.id, controller);
-      this.instances.set(record.id, instance);
+      this.instances.set(record.id, {
+        instance,
+        controller,
+        ingress,
+        config: record.config,
+      });
       await instance.start();
-      this.statuses.set(record.id, await instance.status());
+      const status = await instance.status();
+      if (controller.signal.aborted)
+        throw new Error("Channel lease was lost during startup");
+      if (activation && !canActivate(status))
+        throw new Error("Channel driver did not reach a running state");
+      reportStatus(status);
       logger.info("Channel instance started");
     } catch (error) {
       controller.abort();
-      this.instances.delete(record.id);
-      this.controllers.delete(record.id);
-      this.failed(record.id, errorMessage(error));
+      try {
+        await this.stopInstance(record.id, activation?.holdLeaseOnFailure);
+      } catch {
+        // Keep the failed instance for another stop attempt before any restart.
+      }
+      this.failed(
+        record.id,
+        activation
+          ? "The channel driver failed to start."
+          : errorMessage(error),
+      );
       logger.error("Channel instance failed to start", {
         error: errorMessage(error),
       });
-      this.releaseLease(record.id);
+      if (activation) throw error;
     }
   }
 
-  private async stopInstance(id: string): Promise<void> {
-    const instance = this.instances.get(id);
-    const controller = this.controllers.get(id);
-    if (!instance) return;
-    this.statuses.set(id, {
-      state: "stopping",
-      updatedAt: new Date().toISOString(),
-    });
-    controller?.abort();
-    try {
-      await instance.stop();
+  private activate(activation: ChannelActivation): void {
+    activation.published = true;
+    for (const [id, status] of activation.statuses)
+      if (this.activeChannel(id)) this.statuses.set(id, status);
+    activation.statuses.clear();
+    activation.listWorkflows = undefined;
+  }
+
+  private async stopInstance(id: string, holdLease = false): Promise<void> {
+    const active = this.instances.get(id);
+    if (active) {
+      this.statuses.set(id, {
+        state: "stopping",
+        updatedAt: new Date().toISOString(),
+      });
+      active.controller.abort();
+      try {
+        await active.instance.stop();
+      } catch (error) {
+        this.failed(id, "The channel instance failed to stop.");
+        this.log.error(
+          { instanceId: id, err: error },
+          "channel instance failed to stop",
+        );
+        throw error;
+      }
+      this.instances.delete(id);
       this.statuses.set(id, {
         state: "stopped",
         updatedAt: new Date().toISOString(),
       });
       this.log.info({ instanceId: id }, "channel instance stopped");
-    } catch (error) {
-      this.log.error(
-        { instanceId: id, err: error },
-        "channel instance failed to stop",
-      );
-      throw error;
-    } finally {
-      this.instances.delete(id);
-      this.controllers.delete(id);
-      this.releaseLease(id);
     }
+    if (!holdLease && this.leaseTimers.has(id)) this.releaseLease(id);
+  }
+
+  private async withPausedIngress<T>(
+    ids: readonly string[],
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    const paused = ids.flatMap((id) => {
+      const active = this.activeChannel(id);
+      return active ? [active.ingress] : [];
+    });
+    for (const ingress of paused) ingress.paused = true;
+    try {
+      // Resolving an interaction can itself send a completion to the channel.
+      // Drain these callbacks before reserving the delivery locks.
+      await Promise.allSettled(paused.flatMap(({ pending }) => [...pending]));
+      return await operation();
+    } finally {
+      for (const ingress of paused) ingress.paused = false;
+    }
+  }
+
+  private activeChannel(id: string): ActiveChannel | undefined {
+    const active = this.instances.get(id);
+    return active?.controller.signal.aborted ? undefined : active;
+  }
+
+  private record(id: string): ChannelInstanceRecord {
+    const record = this.store.instance(id);
+    if (!record)
+      throw new ChannelRuntimeError(
+        "Channel instance was not found",
+        "not-found",
+      );
+    return record;
   }
 
   private view(record: ChannelInstanceRecord): ChannelInstanceView {
@@ -577,7 +822,11 @@ export class ChannelRuntime {
             { instanceId: id, component: "channel-runtime" },
             "channel lease was lost",
           );
-          void this.serialized(id, () => this.stopInstance(id)).catch((error) =>
+          const expired = this.instances.get(id);
+          expired?.controller.abort();
+          void this.serialized(id, async () => {
+            if (this.instances.get(id) === expired) await this.stopInstance(id);
+          }).catch((error) =>
             this.log.error(
               { instanceId: id, component: "channel-runtime", err: error },
               "channel instance failed to stop after lease loss",
@@ -600,26 +849,48 @@ export class ChannelRuntime {
   }
 
   private async serialized<T>(
-    id: string,
+    operationKeys: ChannelOperation | readonly ChannelOperation[],
     operation: () => Promise<T>,
   ): Promise<T> {
-    const previous = this.operations.get(id) ?? Promise.resolve();
-    let release: () => void;
-    const current = new Promise<void>((resolve) => {
+    const keys: readonly ChannelOperation[] =
+      typeof operationKeys === "string" || operationKeys === LIFECYCLE
+        ? [operationKeys]
+        : operationKeys;
+    const previous = Promise.all(keys.map((key) => this.operations.get(key)));
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
       release = resolve;
     });
-    this.operations.set(
-      id,
-      previous.then(() => current),
-    );
+    const pending = previous.then(() => released);
+    // Reserve all keys before waiting so deliveries cannot slip between a
+    // stopped channel and its replacement or rollback.
+    for (const key of keys) this.operations.set(key, pending);
     await previous;
     try {
       return await operation();
     } finally {
-      release!();
-      if (this.operations.get(id) === current) this.operations.delete(id);
+      release();
+      for (const key of keys)
+        if (this.operations.get(key) === pending) this.operations.delete(key);
     }
   }
+}
+
+function driverMap(
+  drivers: readonly ChannelDriverDefinition[],
+): ReadonlyMap<string, ChannelDriverDefinition> {
+  const catalog = new Map(drivers.map((driver) => [driver.type, driver]));
+  if (catalog.size !== drivers.length)
+    throw new ChannelRuntimeError("Channel driver types must be unique");
+  return catalog;
+}
+
+function canActivate(status: ChannelStatus | undefined): boolean {
+  return (
+    status?.state === "ready" ||
+    status?.state === "starting" ||
+    status?.state === "degraded"
+  );
 }
 
 function validateIdentifier(value: string, label: string): void {

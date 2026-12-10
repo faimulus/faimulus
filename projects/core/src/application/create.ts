@@ -13,7 +13,6 @@ import {
   discoverWorkspaceDriverClaims,
   loadWorkspaceDrivers,
   WorkspaceDriverCache,
-  type LoadWorkspaceDriversOptions,
   type LoadedWorkspaceDrivers,
   type WorkspaceDriverIssue,
 } from "../drivers/workspace-drivers";
@@ -34,7 +33,10 @@ import {
   parseChannelIntegrations,
 } from "../runtime/channels/integrations";
 import { LocalFaimulusClient } from "../runtime/channels/faimulus-client";
-import { ChannelRuntime } from "../runtime/channels/runtime";
+import {
+  ChannelDriverReloadError,
+  ChannelRuntime,
+} from "../runtime/channels/runtime";
 import { McpOAuthService } from "../runtime/toolsets/mcp/oauth";
 import { silentRuntimeLogger } from "../runtime/logging";
 import { createSqliteRuntimeStorage } from "../persistence/sqlite";
@@ -179,10 +181,7 @@ async function composeApplication(
       );
     },
   });
-  const loadDrivers = (
-    kinds?: LoadWorkspaceDriversOptions["kinds"],
-    onIssue?: (issue: WorkspaceDriverIssue) => void,
-  ) =>
+  const loadDrivers = (onIssue?: (issue: WorkspaceDriverIssue) => void) =>
     loadDriversFromSources(
       workspaceSources,
       runDataDir,
@@ -190,10 +189,9 @@ async function composeApplication(
       options.workspaceDriverDependencyRoot ??
         environment["WORKSPACE_DRIVER_DEPENDENCY_ROOT"],
       driverCache,
-      kinds,
       onIssue,
     );
-  const drivers = await loadDrivers(undefined, (issue) => {
+  const drivers = await loadDrivers((issue) => {
     discoveryIssues.push({ kind: "driver", issue });
     options.onDriverIssue?.(issue);
   });
@@ -566,10 +564,13 @@ async function composeApplication(
   );
   let channelRuntime: ChannelRuntime | undefined;
   let channelClient: LocalFaimulusClient | undefined;
-  if (channels) {
+  const channelCatalog = (
+    loaded: LoadedWorkspaceDrivers,
+    onDuplicate?: (issue: WorkspaceDriverIssue) => void,
+  ) => {
     const channelDrivers = [...(options.channelDrivers ?? [])];
     const channelTypes = new Set(channelDrivers.map((driver) => driver.type));
-    for (const driver of drivers.channels) {
+    for (const driver of loaded.channels) {
       if (channelTypes.has(driver.type)) {
         const issue: WorkspaceDriverIssue = {
           sourceId: driver.origin.sourceId,
@@ -588,19 +589,30 @@ async function composeApplication(
           stage: "registration",
           cause: "Duplicate channel driver type",
         };
-        if (discoveryMode === "strict")
+        if (!onDuplicate)
           throw new FaimulusError(
             "WORKSPACE_DRIVER_REGISTRATION_FAILED",
             `Channel driver '${driver.type}' is registered more than once.`,
             "configuration",
           );
-        discoveryIssues.push({ kind: "driver", issue });
-        options.onDriverIssue?.(issue);
+        onDuplicate(issue);
         continue;
       }
       channelTypes.add(driver.type);
       channelDrivers.push(driver);
     }
+    return channelDrivers;
+  };
+  if (channels) {
+    const channelDrivers = channelCatalog(
+      drivers,
+      discoveryMode === "degraded"
+        ? (issue) => {
+            discoveryIssues.push({ kind: "driver", issue });
+            options.onDriverIssue?.(issue);
+          }
+        : undefined,
+    );
     channelClient = new LocalFaimulusClient({
       channelId,
       workflows: () => reloadCoordinator.snapshot.workflows,
@@ -689,15 +701,10 @@ async function composeApplication(
         return createSnapshot(workflows, current, catalog, current.mcpOAuth);
 
       const nextDrivers = await prepareReloadSection("drivers", async () => {
-        const loaded = await loadDrivers(["provider", "memory"]);
+        const loaded = await loadDrivers();
         assertValidDrivers(loaded);
-        return driverRegistries({
-          ...loaded,
-          channels: current.drivers.channels,
-          issues: current.drivers.issues.filter(
-            ({ kind }) => kind === "channel",
-          ),
-        });
+        if (channelRuntime) channelCatalog(loaded);
+        return driverRegistries(loaded);
       });
       const registries = {
         ...nextDrivers,
@@ -724,8 +731,6 @@ async function composeApplication(
       try {
         options.beforeWorkflowsReloaded?.(candidate.workflows);
       } catch (cause) {
-        if (candidate.mcpOAuth !== current.mcpOAuth)
-          candidate.mcpOAuth?.close();
         throw workspaceReloadError("authorization", cause);
       }
       if (
@@ -739,11 +744,7 @@ async function composeApplication(
       scheduler.replaceWorkflows(candidate.workflows);
       for (let index = discoveryIssues.length - 1; index >= 0; index--) {
         const entry = discoveryIssues[index];
-        if (
-          entry.kind === "workflow" ||
-          (candidate.drivers !== current.drivers &&
-            entry.issue.kind !== "channel")
-        )
+        if (entry.kind === "workflow" || candidate.drivers !== current.drivers)
           discoveryIssues.splice(index, 1);
       }
     },
@@ -752,6 +753,27 @@ async function composeApplication(
         options.onWorkflowsReloaded?.(candidate.workflows);
       } catch (error) {
         logger.error({ err: error }, "workspace reload observer failed");
+      }
+    },
+    async (candidate, publish) => {
+      const current = reloadCoordinator.snapshot;
+      try {
+        if (channelRuntime && candidate.drivers !== current.drivers)
+          await channelRuntime.reloadDrivers(
+            channelCatalog(candidate.drivers),
+            publish,
+            () => channelClient!.workflows(candidate.workflows),
+          );
+        else publish();
+      } catch (cause) {
+        if (candidate.mcpOAuth !== current.mcpOAuth)
+          candidate.mcpOAuth?.close();
+        if (
+          cause instanceof FaimulusError &&
+          cause.code === "WORKSPACE_RELOAD_FAILED"
+        )
+          throw cause;
+        throw workspaceReloadError("channels", cause);
       }
     },
   );
@@ -872,6 +894,7 @@ function workspaceReloadError(
   section:
     | "workflows"
     | "drivers"
+    | "channels"
     | "ai-models"
     | "memories"
     | "toolsets"
@@ -883,7 +906,13 @@ function workspaceReloadError(
     "WORKSPACE_RELOAD_FAILED",
     "Workspace reload failed; the active configuration was not changed.",
     "configuration",
-    { cause, details: { section } },
+    {
+      cause,
+      details:
+        cause instanceof ChannelDriverReloadError
+          ? { section, ...cause.details }
+          : { section },
+    },
   );
 }
 
@@ -905,7 +934,6 @@ async function loadDriversFromSources(
   environment: Environment,
   configuredDependencyRoot: string | undefined,
   cache: WorkspaceDriverCache,
-  kinds?: LoadWorkspaceDriversOptions["kinds"],
   onIssue?: (issue: WorkspaceDriverIssue) => void,
 ): Promise<LoadedWorkspaceDrivers> {
   type Provider = LoadedWorkspaceDrivers["providers"][number];
@@ -922,10 +950,7 @@ async function loadDriversFromSources(
   const issues: WorkspaceDriverIssue[] = [];
   const selectedSources = new Map<string, WorkspaceSource>();
   for (const source of sources) {
-    for (const driver of await discoverWorkspaceDriverClaims(
-      source.path,
-      kinds,
-    )) {
+    for (const driver of await discoverWorkspaceDriverClaims(source.path)) {
       const key = `${driver.kind}\0${driver.type}`;
       const existing = selectedSources.get(key);
       if (existing?.priority === source.priority && existing.id !== source.id)
@@ -975,7 +1000,6 @@ async function loadDriversFromSources(
       runDataDir,
       dependencyRoot,
       cache,
-      kinds,
       origin: workspaceOrigin(source),
       acceptDriver: (kind, type) =>
         selectedSources.get(`${kind}\0${type}`)?.id === source.id,

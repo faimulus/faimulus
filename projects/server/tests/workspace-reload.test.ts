@@ -6,6 +6,147 @@ import { AiProviderRegistry, MemoryDriverRegistry } from "@faimulus/core";
 import { expect, it } from "vitest";
 import { buildApp } from "./test-app";
 
+it("switches channel drivers through the workspace endpoint and reports failed cutovers", async () => {
+  const root = await fs.mkdtemp(
+    path.join(os.tmpdir(), "faimulus-channel-api-"),
+  );
+  try {
+    const app = await buildApp({
+      workspaceRoot: root,
+      runDataDir: root,
+      applicationApiKey: "reload-test-key",
+      channelSecret: "reload-fixture-channel-secret",
+      channelSecretKey: randomBytes(32).toString("base64"),
+    });
+    try {
+      const directory = path.join(root, "drivers", "channel", "fixture");
+      await fs.mkdir(directory, { recursive: true });
+      await fs.writeFile(
+        path.join(directory, "manifest.yaml"),
+        "apiVersion: 1\nkind: channel\ntype: fixture\nentrypoint: index.ts\n",
+      );
+      const write = (version: string, start = "") =>
+        fs.writeFile(
+          path.join(directory, "index.ts"),
+          `
+export default {
+  type: "fixture", displayName: "${version}", configSchema: true,
+  createChannel({ listWorkflows }: { listWorkflows(): Promise<readonly { id: string }[]> }) {
+    return {
+      async start() { ${start} },
+      async stop() {},
+      async status() { return { state: "ready", message: "${version}" }; },
+    };
+  },
+};
+`,
+        );
+      const reload = () =>
+        app.inject({
+          method: "POST",
+          url: "/api/workspace/reload",
+          headers: { authorization: "Bearer reload-test-key" },
+        });
+      await write("old");
+      expect((await reload()).statusCode).toBe(200);
+      const instances = "/api/channels/host/instances";
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: instances,
+            payload: { id: "test", type: "fixture", enabled: true, config: {} },
+          })
+        ).statusCode,
+      ).toBe(201);
+      const workflow = path.join(root, "workflows", "echo");
+      await fs.mkdir(workflow, { recursive: true });
+      await Promise.all([
+        fs.writeFile(
+          path.join(workflow, "manifest.yaml"),
+          "schemaVersion: 1\nid: echo\nname: Echo\ndescription: Echo input.\nflow: flow.yaml\n",
+        ),
+        fs.writeFile(
+          path.join(workflow, "flow.yaml"),
+          `start: echo
+nodes:
+  - id: echo
+    type: script
+    script:
+      source:
+        content: "export async function main() { return 'echo'; }"
+connections: []
+`,
+        ),
+      ]);
+      await write(
+        "new",
+        'if (!(await listWorkflows()).some(({ id }) => id === "echo")) throw new Error("Missing workflow");',
+      );
+      expect((await reload()).statusCode).toBe(200);
+
+      const expectNew = async () => {
+        expect(
+          (await app.inject("/api/channels/host/drivers")).json(),
+        ).toMatchObject([{ type: "fixture", displayName: "new" }]);
+        expect((await app.inject(`${instances}/test`)).json()).toMatchObject({
+          status: { state: "ready", message: "new" },
+        });
+      };
+      await expectNew();
+
+      await fs.writeFile(
+        path.join(workflow, "manifest.yaml"),
+        "schemaVersion: 1\nid: echo\nname: Unpublished\ndescription: Echo input.\nflow: flow.yaml\n",
+      );
+      await write("broken", 'throw new Error("private-start-error");');
+      const failed = await reload();
+      expect(failed.statusCode).toBe(503);
+      expect(failed.json()).toMatchObject({
+        error: {
+          code: "WORKSPACE_RELOAD_FAILED",
+          details: {
+            section: "channels",
+            reason: "transition-failed",
+            instanceId: "test",
+          },
+        },
+      });
+      expect(failed.body).not.toContain("private-start-error");
+      await expectNew();
+      expect((await app.inject("/api/workflows")).json()).toMatchObject([
+        { id: "echo", name: "Echo" },
+      ]);
+
+      await fs.rename(directory, path.join(root, "removed"));
+      const inUse = await reload();
+      expect(inUse.statusCode).toBe(503);
+      expect(inUse.json()).toMatchObject({
+        error: {
+          details: {
+            section: "channels",
+            reason: "driver-in-use",
+            instanceId: "test",
+          },
+        },
+      });
+      await expectNew();
+      expect(
+        (await app.inject({ method: "DELETE", url: `${instances}/test` }))
+          .statusCode,
+      ).toBe(204);
+      expect((await reload()).statusCode).toBe(200);
+      expect((await app.inject("/api/channels/host/drivers")).json()).toEqual(
+        [],
+      );
+    } finally {
+      await app.close();
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}, 20_000);
+
 it("refreshes the driver catalogs only after an authenticated workspace reload", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "faimulus-driver-api-"));
   try {

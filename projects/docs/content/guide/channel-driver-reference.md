@@ -5,8 +5,18 @@ This page contains the detailed operational API, adapter example, discovery rule
 The server loads trusted driver packages at startup and runs all enabled
 channel instances in one process. A driver defines one channel type, such as
 `whatsapp`; an instance is one configured account or endpoint of that type.
-Adding or changing a channel driver requires a server restart. There is no hot
-reload or sandboxing in API version 1.
+To add or change a channel driver without restarting the server, call
+`POST /api/workspace/reload` with the application API key. The host checks
+existing instance configuration against the replacement schema and restarts
+only affected enabled instances. Removing a driver requires deleting all of
+its configured instances, including disabled ones. A failed cutover rolls
+back to the previous driver where possible; any instance that cannot be
+restored is listed in `error.details.unavailableInstances`.
+
+During cutover the host drains in-flight calls and temporarily rejects new
+submissions and interaction responses from affected drivers. A replacement's
+`start()` must not depend on these calls succeeding before activation. Drivers
+still run with server privileges; reload does not sandbox them.
 
 ## Run and manage channels
 

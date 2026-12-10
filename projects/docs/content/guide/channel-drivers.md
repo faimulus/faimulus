@@ -1,6 +1,6 @@
 # Channel drivers
 
-A channel driver connects an external messaging surface to workflows without placing provider-specific code in workflow definitions. Drivers are trusted code loaded by the Faimulus server at restart.
+A channel driver connects an external messaging surface to workflows without placing provider-specific code in workflow definitions. Drivers are trusted code loaded by the Faimulus server at startup or through workspace reload.
 
 ## Package contract
 
@@ -29,7 +29,7 @@ flags through `interactionRequest`.
 
 ## Discovery and dependencies
 
-Workspace drivers are type-checked and compiled at startup. Discovery skips malformed manifests, duplicate types, unsafe entrypoints, compilation failures, and exports that do not implement the contract. In strict discovery mode (the default), these issues fail startup; in degraded mode they are reported and skipped. Workspace drivers execute with server privileges.
+Workspace drivers are type-checked and compiled at startup; workspace reload reuses unchanged packages. Discovery skips malformed manifests, duplicate types, unsafe entrypoints, compilation failures, and exports that do not implement the contract. In strict discovery mode (the default), these issues fail startup; in degraded mode they are reported and skipped. A reload always rejects invalid candidates. Workspace drivers execute with server privileges.
 
 Drivers may declare external packages in their own `package.json`. A shared
 `workspace/drivers/package.json` and `package-lock.json` lock dependencies for

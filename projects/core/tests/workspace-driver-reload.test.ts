@@ -39,7 +39,7 @@ export default {
 };
 `,
     );
-    const channels = await writeDriver(
+    await writeDriver(
       drivers,
       "channel",
       "frozen",
@@ -132,7 +132,6 @@ connections:
       await Promise.all([
         writeLockedWorkspace(drivers, memory, "2.0.0"),
         fs.writeFile(shared, 'export const label = "new";'),
-        fs.writeFile(path.join(channels, "manifest.yaml"), "invalid: ["),
       ]);
       await app.workspace.reload();
       expect(app.memoryDrivers.get("fixture")).not.toBe(originalDriver);

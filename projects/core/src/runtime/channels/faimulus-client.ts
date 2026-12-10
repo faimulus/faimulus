@@ -56,12 +56,12 @@ export class LocalFaimulusClient implements FaimulusClient {
   ) {}
 
   /** Returns workflows visible to the local Faimulus client. */
-  async workflows(): Promise<
+  async workflows(discovered = this.options.workflows()): Promise<
     readonly (ChannelWorkflowDescriptor & {
       permissions: { id: string; tool: string; optional: boolean }[];
     })[]
   > {
-    return this.options.workflows().map(({ manifest, origin }) => ({
+    return discovered.map(({ manifest, origin }) => ({
       id: manifest.id,
       name: manifest.name,
       description: manifest.description,
