@@ -74,7 +74,7 @@ export const agentRequestNodeDefinition: NodeTypeDefinition<AgentRequestNodeDef>
           nodeId: node.id,
           modelRole: role,
           messages,
-          tools: context.tools,
+          tools: runtime!.visibleTools?.(context.tools) ?? context.tools,
           signal: runtime!.options.signal,
           onUsage: (usage) => (reportedUsage = usage),
         });

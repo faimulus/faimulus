@@ -139,6 +139,133 @@ export class SharedPermissionsStore {
       .run(setId, workflowId);
   }
 
+  forInstance(instanceId: string) {
+    const rows = this.db
+      .prepare(
+        `
+      SELECT s.id, s.name,
+        (SELECT json_group_array(json_object(
+          'id', i.id, 'tool', i.tool,
+          'approved', json(CASE WHEN p.item_id IS NULL THEN 'false' ELSE 'true' END)
+        ) ORDER BY i.tool)
+        FROM channel_shared_permission_items i
+        LEFT JOIN channel_shared_set_approvals p
+          ON p.instance_id = a.instance_id AND p.set_id = i.set_id AND p.item_id = i.id
+        WHERE i.set_id = s.id) AS items
+      FROM channel_shared_set_assignments a
+      JOIN channel_shared_permission_sets s ON s.id = a.set_id
+      WHERE a.instance_id = ? ORDER BY s.name, s.id
+    `,
+      )
+      .all(instanceId) as unknown as Array<PermissionSet & { items: string }>;
+    return rows.map(({ items, ...set }) => ({
+      ...set,
+      items: JSON.parse(items) as Array<PermissionItem & { approved: boolean }>,
+    }));
+  }
+
+  setInstanceSelection(
+    instanceId: string,
+    setId: string,
+    itemIds: readonly string[],
+    operation: "attach" | "update",
+  ) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (
+        !this.db
+          .prepare("SELECT 1 FROM channel_instances WHERE id = ?")
+          .get(instanceId)
+      )
+        throw new FaimulusError(
+          "CHANNEL_NOT_FOUND",
+          "Channel instance was not found.",
+          "not-found",
+        );
+      if (
+        !this.db
+          .prepare("SELECT 1 FROM channel_shared_permission_sets WHERE id = ?")
+          .get(setId)
+      )
+        throw setNotFound();
+      const assigned = this.db
+        .prepare(
+          "SELECT 1 FROM channel_shared_set_assignments WHERE instance_id = ? AND set_id = ?",
+        )
+        .get(instanceId, setId);
+      if (operation === "attach") {
+        if (assigned)
+          throw new FaimulusError(
+            "CHANNEL_SHARED_SET_EXISTS",
+            "This set is already assigned to the channel.",
+            "conflict",
+          );
+        this.db
+          .prepare(
+            "INSERT INTO channel_shared_set_assignments (instance_id, set_id) VALUES (?, ?)",
+          )
+          .run(instanceId, setId);
+      } else if (!assigned) {
+        throw new FaimulusError(
+          "CHANNEL_SHARED_SET_NOT_FOUND",
+          "This set is not assigned to the channel.",
+          "not-found",
+        );
+      }
+      const selected = new Set(itemIds);
+      const belongs = this.db.prepare(
+        "SELECT 1 FROM channel_shared_permission_items WHERE set_id = ? AND id = ?",
+      );
+      const unknownIds = [...selected].filter((id) => !belongs.get(setId, id));
+      if (unknownIds.length)
+        throw new FaimulusError(
+          "INVALID_SHARED_PERMISSION_SELECTION",
+          "Some item IDs do not belong to this set.",
+          "invalid-input",
+          { details: { unknownIds } },
+        );
+
+      this.db
+        .prepare(
+          "DELETE FROM channel_shared_set_approvals WHERE instance_id = ? AND set_id = ?",
+        )
+        .run(instanceId, setId);
+      const insert = this.db.prepare(
+        "INSERT INTO channel_shared_set_approvals (instance_id, set_id, item_id) VALUES (?, ?, ?)",
+      );
+      for (const id of selected) insert.run(instanceId, setId, id);
+      const assignment = this.forInstance(instanceId).find(
+        ({ id }) => id === setId,
+      )!;
+      this.db.exec("COMMIT");
+      return assignment;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  detachFromInstance(instanceId: string, setId: string): void {
+    this.db
+      .prepare(
+        "DELETE FROM channel_shared_set_assignments WHERE instance_id = ? AND set_id = ?",
+      )
+      .run(instanceId, setId);
+  }
+
+  approvedForInstance(instanceId: string): PermissionItem[] {
+    return this.db
+      .prepare(
+        `
+      SELECT i.id, i.tool
+      FROM channel_shared_set_approvals p
+      JOIN channel_shared_permission_items i ON i.set_id = p.set_id AND i.id = p.item_id
+      WHERE p.instance_id = ? ORDER BY p.set_id, p.item_id
+    `,
+      )
+      .all(instanceId) as unknown as PermissionItem[];
+  }
+
   forProfile(instanceId: string, workflowId: string) {
     return (
       this.db

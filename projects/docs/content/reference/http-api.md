@@ -255,6 +255,61 @@ The `200` response echoes the saved selections: `{"permissionIds":null,"sharedPe
 
 The application API key still works for profile GET, manifest-only PUT, and DELETE of a profile with no shared selection. Shared PUT and DELETE of a profile with a shared selection require the separate administrator key; the application key receives `403` for those changes. No other channel or webhook auth changes.
 
+### Direct Shared Tool Set assignments to channel instances
+
+All four routes require `Authorization: Bearer <channel-permission-admin-key>`
+from the trusted Faimy backend. Do not expose the key to browsers. If the Faimy
+gateway uses a method/path allowlist, allow these entries:
+
+| Method | Path                                                                               | Success                                            |
+| ------ | ---------------------------------------------------------------------------------- | -------------------------------------------------- |
+| GET    | `/api/channels/host/instances/:instanceId/shared-permission-sets`                  | `200`, array of assignments (possibly empty)       |
+| POST   | `/api/channels/host/instances/:instanceId/shared-permission-sets/:setId`           | `201`, new assignment                              |
+| PUT    | `/api/channels/host/instances/:instanceId/shared-permission-sets/:setId/approvals` | `200`, updated assignment                          |
+| DELETE | `/api/channels/host/instances/:instanceId/shared-permission-sets/:setId`           | `204`, empty body, including when already detached |
+
+Use the host instance ID, not the driver type. Use the existing host Shared Tool
+Set list to discover set and item IDs. POST and PUT take a JSON body:
+
+```json
+{ "approvedItemIds": ["item-read"] }
+```
+
+POST assigns the set and approves the selection atomically. PUT replaces the
+entire selection; `[]` approves nothing and leaves the set assigned. GET
+returns every current item, including items pending approval. Example GET
+response (POST and PUT return one object of this shape):
+
+```json
+[
+  {
+    "id": "set-calendar",
+    "name": "Calendar",
+    "items": [
+      { "id": "item-agenda", "tool": "calendar/agenda", "approved": false },
+      { "id": "item-read", "tool": "calendar/read", "approved": true }
+    ]
+  }
+]
+```
+
+- `400`: malformed JSON body or `INVALID_SHARED_PERMISSION_SELECTION` when an
+  ID is stale or belongs to another set. The previous selection is unchanged.
+- `401 CHANNEL_PERMISSION_ADMIN_KEY_REQUIRED`: missing or invalid admin key.
+- `404 CHANNEL_NOT_FOUND`: instance does not exist.
+- `404 SHARED_PERMISSION_SET_NOT_FOUND`: POST or PUT refers to a missing set.
+- `404 CHANNEL_SHARED_SET_NOT_FOUND`: PUT refers to a set not assigned to this instance.
+- `409 CHANNEL_SHARED_SET_EXISTS`: POST refers to an already assigned set. Use PUT to replace approvals.
+
+New runs from this instance inherit approved tools without a workflow
+attachment or republish. New set items start unapproved; deleting and re-adding
+the same tool creates a new item ID. Removing an item, deleting the set, or
+detaching it does not remove permissions from other valid sources. Host policy,
+workflow declarations and scopes, and runtime consent still apply. Direct
+approvals are rechecked for tool discovery and invocation, including resumed
+runs. Runs with direct capabilities use the built-in runner so these checks
+remain on the host.
+
 # Memories
 
 | Method | Path                          | Result                                                              |

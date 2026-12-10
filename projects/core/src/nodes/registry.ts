@@ -84,6 +84,7 @@ export interface NodeRuntimeServices extends NodePreflightContext {
     args: Record<string, unknown>,
     approvedCapabilityId?: string,
   ): Promise<unknown>;
+  visibleTools?(tools: WorkflowContext["tools"]): WorkflowContext["tools"];
   authorizeTool(
     tool: string,
     args: Record<string, unknown>,

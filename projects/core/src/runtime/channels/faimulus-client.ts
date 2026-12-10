@@ -117,6 +117,16 @@ export class LocalFaimulusClient implements FaimulusClient {
     return this.options.channelStore.sharedPermissions;
   }
 
+  channelSharedPermissionSets(instanceId: string) {
+    this.requireInstance(instanceId);
+    return this.sharedPermissionSets.forInstance(instanceId);
+  }
+
+  detachChannelSharedPermissionSet(instanceId: string, setId: string): void {
+    this.requireInstance(instanceId);
+    this.sharedPermissionSets.detachFromInstance(instanceId, setId);
+  }
+
   async addSharedPermissionItem(setId: string, tool: string) {
     const qualified = /^([^/*]+)\/([^/*]+)$/.exec(tool);
     if (
@@ -204,6 +214,15 @@ export class LocalFaimulusClient implements FaimulusClient {
         continue;
       permissions.push({ id: `shared:${id}`, tool, required: false });
       included.add(tool);
+    }
+    for (const { id, tool } of this.sharedPermissionSets.approvedForInstance(
+      channelInstanceId,
+    )) {
+      if (declared.some((capability) => matchesTool(capability.tool, tool)))
+        continue;
+      // Preserve alternative grants for live revocation; the runner deduplicates
+      // the effective list after checking which assignments are still valid.
+      permissions.push({ id: `channel-shared:${id}`, tool, required: false });
     }
     const run = await this.options.asyncRuns.enqueueValidated({
       workflowReference: workflowReferenceKey(workflow),

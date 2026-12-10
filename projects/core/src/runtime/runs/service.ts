@@ -1,3 +1,4 @@
+import type { WorkflowCapability } from "../../permissions/contracts";
 import path from "node:path";
 import {
   interactionQuestions,
@@ -43,6 +44,9 @@ export interface ApplicationEventPublisher {
 
 /** Options used to configure async run service. */
 export interface AsyncRunServiceOptions {
+  approvedChannelItems?: (
+    instanceId: string,
+  ) => readonly { id: string; tool: string }[];
   store: RunStore;
   eventHub: RunEventPublisher;
   execution: WorkflowExecutionService;
@@ -65,6 +69,36 @@ export interface AsyncRunServiceOptions {
 
 /** Coordinates the async run lifecycle and operations. */
 export class AsyncRunService {
+  private channelPermissionFilter(run: AsyncRunRecord) {
+    const prefix = "channel-shared:";
+    const instanceId = run.channelInstanceId;
+    if (
+      !instanceId ||
+      run.authorization?.trigger !== "channel" ||
+      !run.permissions.some(({ id }) => id.startsWith(prefix))
+    )
+      return undefined;
+
+    return (permissions: readonly WorkflowCapability[]) => {
+      const current = new Map(
+        this.options
+          .approvedChannelItems?.(instanceId)
+          .map(({ id, tool }) => [prefix + id, tool]),
+      );
+      const included = new Set(
+        permissions
+          .filter(({ id }) => !id.startsWith(prefix))
+          .map(({ tool }) => tool),
+      );
+      return permissions.filter(({ id, tool }) => {
+        if (!id.startsWith(prefix)) return true;
+        if (included.has(tool) || current.get(id) !== tool) return false;
+        included.add(tool);
+        return true;
+      });
+    };
+  }
+
   // AsyncRunService scope: durable run lifecycle management (queueing,
   // claiming, pausing, cancellation, interaction resolution, event emission,
   // and wake/dispatch coordination). It delegates actual workflow execution
@@ -363,12 +397,14 @@ export class AsyncRunService {
       if (gate) this.gates.set(claimed.run.id, gate);
       const controller = new AbortController();
       this.controllers.set(claimed.run.id, controller);
+      const filterPermissions = this.channelPermissionFilter(claimed.run);
       let result: WorkflowRunResult;
       try {
         result = await this.options.execution.resume(
           id,
           normalizedResponse,
           {
+            filterPermissions,
             sequential: claimed.run.debug,
             signal: controller.signal,
             beforeNode: async (nodeId) => {
@@ -385,7 +421,9 @@ export class AsyncRunService {
               : undefined,
           },
           {
-            permissions: claimed.run.permissions,
+            permissions:
+              filterPermissions?.(claimed.run.permissions) ??
+              claimed.run.permissions,
             authorization: claimed.run.authorization,
             signal: controller.signal,
             logger: this.options.log.child({
@@ -581,6 +619,8 @@ export class AsyncRunService {
     for (const node of workflow.nodes)
       if (!run.nodeStates[node.id])
         await this.publish(run.id, "node.queued", { nodeId: node.id });
+    const filterPermissions = this.channelPermissionFilter(run);
+    const permissions = filterPermissions?.(run.permissions) ?? run.permissions;
     let result: WorkflowRunResult;
     try {
       result = await this.options.execution.withCatalog(
@@ -598,7 +638,7 @@ export class AsyncRunService {
             remoteToolsets,
             modelCatalog,
             remoteModels,
-            run.permissions,
+            permissions,
             run.authorization,
             true,
             toolPolicies,
@@ -616,6 +656,12 @@ export class AsyncRunService {
           // This is where the queued run, including a scheduled run, starts the workflow.
           return runWorkflow(workflow, run.input, {
             ...base,
+            // Remote execution cannot recheck host-owned approvals mid-run.
+            externalExecutionBroker: filterPermissions
+              ? undefined
+              : base.externalExecutionBroker,
+            permissions: run.permissions,
+            filterPermissions,
             sequential: run.debug,
             ...(resumed
               ? {
@@ -664,7 +710,7 @@ export class AsyncRunService {
           });
         },
         {
-          permissions: run.permissions,
+          permissions,
           authorization: run.authorization,
           signal: controller.signal,
           logger: log,

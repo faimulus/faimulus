@@ -37,6 +37,7 @@ import {
 } from "./resources";
 import {
   evaluateToolPermission,
+  matchesTool,
   visibleWorkflowCapabilities,
 } from "../../permissions/evaluator";
 import {
@@ -109,6 +110,11 @@ export function failureEnvelopeFromError(
   );
 }
 
+function effectivePermissions(options?: RunWorkflowOptions) {
+  const permissions = options?.permissions ?? [];
+  return options?.filterPermissions?.(permissions) ?? permissions;
+}
+
 /** Builds the initial context and the workflow's allow-listed tool manifest. */
 async function createWorkflowContext(
   workflow: WorkflowDocument,
@@ -127,7 +133,7 @@ async function createWorkflowContext(
       `Required workflow tools are denied by host policy: ${deniedRequired.join(", ")}`,
     );
   const capabilities = visibleWorkflowCapabilities({
-    capabilities: options.permissions ?? [],
+    capabilities: effectivePermissions(options),
     policies: options.toolPolicies,
   });
   if (capabilities.length > 0) {
@@ -252,6 +258,13 @@ async function executeNode(
         toolsetCatalog,
         workflowCatalog: options.workflowCatalog ?? new WorkflowCatalog(),
         failure: failureEnvelope,
+        visibleTools: (tools) => {
+          if (!options.filterPermissions) return tools;
+          const permissions = effectivePermissions(options);
+          return tools.filter(({ name }) =>
+            permissions.some(({ tool }) => matchesTool(tool, name)),
+          );
+        },
         callTool: (tool, args, approvedCapabilityId) =>
           callContextTool(
             tool,
@@ -294,7 +307,7 @@ async function executeNode(
           const decision = evaluateToolPermission({
             tool,
             arguments: args,
-            capabilities: options.permissions ?? [],
+            capabilities: effectivePermissions(options),
             hostPolicy: options.toolPolicies?.get(tool),
             authorization: options.authorization,
           });
@@ -415,14 +428,19 @@ export async function callContextTool(
 ): Promise<unknown> {
   // Recheck the allowlist at invocation time; tool discovery is not an
   // authorization boundary and callers may supply a tool name directly.
-  const decision = evaluateToolPermission({
-    tool: name,
-    arguments: args,
-    capabilities: options?.permissions ?? [],
-    hostPolicy: options?.toolPolicies?.get(name),
-    authorization: options?.authorization,
-  });
+  const evaluate = () =>
+    evaluateToolPermission({
+      tool: name,
+      arguments: args,
+      capabilities: effectivePermissions(options),
+      hostPolicy: options?.toolPolicies?.get(name),
+      authorization: options?.authorization,
+    });
+  let decision = evaluate();
   await options?.onPermissionDecision?.(decision, args);
+  // Publishing the audit event can yield to a concurrent approval change.
+  if (decision.action === "allow" && options?.filterPermissions)
+    decision = evaluate();
   if (decision.action === "deny")
     throw new ToolsetInvocationError(
       decision.reason,
@@ -736,7 +754,7 @@ export async function runBuiltInWorkflow(
       workflowCatalog,
     });
   }
-  for (const capability of options.permissions ?? [])
+  for (const capability of effectivePermissions(options))
     toolsetCatalog.get(capability.tool.slice(0, capability.tool.indexOf("/")));
 
   if (requiresRoutedTraversal(workflow)) {

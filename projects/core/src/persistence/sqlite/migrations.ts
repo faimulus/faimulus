@@ -143,6 +143,23 @@ export function migrateChannelDatabase(database: DatabaseSync): void {
       ON channel_shared_permission_selections(attachment_id);
     CREATE INDEX IF NOT EXISTS channel_shared_permission_selection_item
       ON channel_shared_permission_selections(item_id);
+    CREATE TABLE IF NOT EXISTS channel_shared_set_assignments (
+      instance_id TEXT NOT NULL REFERENCES channel_instances(id) ON DELETE CASCADE,
+      set_id TEXT NOT NULL REFERENCES channel_shared_permission_sets(id) ON DELETE CASCADE,
+      PRIMARY KEY (instance_id, set_id)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS channel_shared_item_set_id
+      ON channel_shared_permission_items(set_id, id);
+    CREATE TABLE IF NOT EXISTS channel_shared_set_approvals (
+      instance_id TEXT NOT NULL,
+      set_id TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      PRIMARY KEY (instance_id, set_id, item_id),
+      FOREIGN KEY (instance_id, set_id)
+        REFERENCES channel_shared_set_assignments(instance_id, set_id) ON DELETE CASCADE,
+      FOREIGN KEY (set_id, item_id)
+        REFERENCES channel_shared_permission_items(set_id, id) ON DELETE CASCADE
+    );
     CREATE TABLE IF NOT EXISTS channel_values (
       instance_id TEXT NOT NULL REFERENCES channel_instances(id) ON DELETE CASCADE,
       key TEXT NOT NULL,
