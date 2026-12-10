@@ -198,18 +198,18 @@ describe("channel integration API", () => {
 
   it("administrates shared sets and keeps each channel-workflow selection independent", async () => {
     const root = await workflowRoot();
-    await fs.cp(path.join(root, "echo"), path.join(root, "other"), {
+    await fs.cp(path.join(root, "echo"), path.join(root, "calendar-today"), {
       recursive: true,
     });
     await fs.writeFile(
-      path.join(root, "other", "manifest.yaml"),
+      path.join(root, "calendar-today", "manifest.yaml"),
       `schemaVersion: 1
-id: other
-name: Other
+id: calendar-today
+name: Today's calendar
 description: An independently published workflow.
 flow: flow.yaml
 tool:
-  name: lookup
+  name: list_today_events
   description: Look up a value.
   inputSchema: { type: object }
 `,
@@ -240,6 +240,20 @@ tool:
       ]),
     });
     try {
+      const catalog = await app.inject({ url: "/api/workflows" });
+      expect(catalog.statusCode).toBe(200);
+      const workflows = catalog.json<Array<{ id: string }>>();
+      expect(workflows.find(({ id }) => id === "calendar-today")).toMatchObject(
+        {
+          name: "Today's calendar",
+          triggers: { tool: true },
+          toolName: "list_today_events",
+        },
+      );
+      const plainWorkflow = workflows.find(({ id }) => id === "echo");
+      expect(plainWorkflow).toMatchObject({ triggers: { tool: false } });
+      expect(plainWorkflow).not.toHaveProperty("toolName");
+
       const admin = { authorization: "Bearer admin-test-key" };
       const webhook = { authorization: "Bearer application-test-key" };
       const base = "/api/channels/host/shared-permission-sets";
@@ -281,7 +295,8 @@ tool:
         });
       }
       expect(
-        (await request("POST", items, { tool: "workflow/lookup" })).statusCode,
+        (await request("POST", items, { tool: "workflow/list_today_events" }))
+          .statusCode,
       ).toBe(201);
       const read = (
         await request("POST", items, { tool: "calendar/read" })
@@ -300,14 +315,16 @@ tool:
         id: string;
       }>();
       expect((await request("PUT", attach("echo"))).json()).toEqual(echo);
-      expect((await request("PUT", attach("other"))).statusCode).toBe(200);
+      expect((await request("PUT", attach("calendar-today"))).statusCode).toBe(
+        200,
+      );
       expect((await request("GET", base)).json()).toMatchObject([
         {
           ...set,
           items: expect.arrayContaining([read]),
           attachments: [
+            { workflowId: "calendar-today" },
             { id: echo.id, workflowId: "echo" },
-            { workflowId: "other" },
           ],
         },
       ]);
@@ -370,7 +387,7 @@ tool:
           ...set,
           items: [
             { ...read, approved: true },
-            { tool: "workflow/lookup", approved: false },
+            { tool: "workflow/list_today_events", approved: false },
           ],
         },
       ]);
@@ -396,7 +413,7 @@ tool:
         `/api/channels/host/instances/${instanceId}/workflows/${workflowId}/permission-profile`;
       const support = profile("support");
       const sales = profile("sales");
-      const other = profile("support", "other");
+      const other = profile("support", "calendar-today");
       const getProfile = async (url: string) =>
         (await request("GET", url)).json<{
           permissionIds: string[] | null;

@@ -46,6 +46,7 @@ export function registerWorkflowCatalogRoutes(
       name: workflow.manifest.name,
       description: workflow.manifest.description,
       origin: workflow.origin,
+      toolName: workflow.manifest.tool?.name,
       triggers: {
         webhook: workflow.manifest.webhook !== undefined,
         schedule: workflow.manifest.schedule !== undefined,
