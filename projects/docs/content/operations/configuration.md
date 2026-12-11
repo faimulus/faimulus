@@ -23,7 +23,7 @@ Values below are environment variables unless noted. Empty optional secrets disa
 | `CHANNEL_PERMISSION_ADMIN_KEY`     | unset                          | Separate server-side bearer token for managing shared local channel permissions; must differ from `APPLICATION_API_KEY`                 |
 | `ISOLATE_RESOURCES`                | `false`                        | Enforce ownership and private memory behind a trusted gateway                                                                           |
 | `RESOURCE_SERVICE_KEYS`            | `{}`                           | JSON map of stable service IDs to distinct bearer credentials in isolation mode                                                         |
-| `ISOLATION_ADMIN_API_KEY`          | empty                          | Separate operator key for authorization management, reload, and local channel-host management                                           |
+| `ISOLATION_ADMIN_API_KEY`          | empty                          | Separate operator key for authorization management, workflow-only reload, and local channel-host management                             |
 | `SCHEDULE_AUTHORITY_URL`           | empty                          | Faimy endpoint queried for fresh schedule authorization in isolation mode                                                               |
 | `SCHEDULE_AUTHORITY_TOKEN`         | empty                          | Dedicated bearer credential used when calling the schedule authority                                                                    |
 | `HTTP_ALLOWED_PRIVATE_HOSTS`       | empty                          | Comma-separated hostnames that HTTP request nodes may access on private networks                                                        |
@@ -41,7 +41,9 @@ Values below are environment variables unless noted. Empty optional secrets disa
 
 Workspace discovery runs at startup. The default `strict` mode requires all configured workflows and drivers to load. `WORKSPACE_DISCOVERY_MODE=degraded` keeps healthy packages available, logs each skipped package, and returns HTTP 503 from `/ready` with sanitized issue summaries.
 
-After startup, `application.workflows.reload()` and `POST /api/workflows/reload` rediscover just workflows. `application.workspace.reload()` and `POST /api/workspace/reload` also reload registry configuration and provider, memory, and channel drivers. The workspace endpoint requires the application API key. Reload is strict even after a degraded startup: a failed candidate leaves the active workspace unchanged. Changed channel drivers are switched before publication; on failure the host attempts to restore their original instances.
+After startup, `application.workflows.reload()` and [`POST /api/workflows/reload`](../reference/http-api.md#manual-workflow-authorization) rediscover just workflows. `application.workspace.reload()` and [`POST /api/workspace/reload`](../reference/http-api.md#workspace-reload) also reload registry configuration and provider, memory, and channel drivers. Reload is strict even after a degraded startup: a failed candidate leaves the active workspace unchanged. Changed channel drivers are switched before publication; on failure the host attempts to restore their original instances.
+
+Queued, running, and suspended runs keep their selected workflow and runtime dependencies for the lifetime of the process. Full reload updates memory definitions without migrating their data. Changes to `WORKSPACE_SOURCES` or to the process environment require a restart.
 
 `WORKSPACE_SOURCES` is a non-empty JSON array. Relative source paths resolve from the server's current working directory. For example, an application can override selected definitions from a read-only base workspace:
 

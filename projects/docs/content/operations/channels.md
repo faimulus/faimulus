@@ -16,6 +16,8 @@ The profile still controls manifest permissions separately. A manifest declarati
 
 Each run keeps the effective permissions set at submission, including when a message is redelivered. Removing a shared item or detaching its set revokes that selection for new runs; re-adding it does not restore the previous selection. If a saved **manifest** permission ID is removed from a republished manifest, new submissions still fail until the selection is corrected or removed. External channel integrations do not use these profiles.
 
+To make the same set available across workflows on one local channel, [assign it directly to the channel instance](../reference/http-api.md#direct-shared-tool-set-assignments-to-channel-instances) and approve individual items. This does not change any workflow-specific profile. Unlike profile selections, direct approvals are rechecked on discovery and invocation, so revocation applies even to resumed runs.
+
 ## Message flow
 
 1. A driver normalizes a provider event and assigns a stable message ID.

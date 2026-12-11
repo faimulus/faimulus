@@ -11,6 +11,10 @@ with [declared state](../guide/state-and-interaction#declared-workflow-state).
 Without this capability, those documents (including supplied child workflows)
 are not delegated to the runner.
 
+Runs from schedules in resource isolation mode and channel runs with direct
+shared tool-set permissions use the built-in runner so the host can enforce
+their authorization rules.
+
 ## Start execution
 
 `POST /v1/executions` accepts:

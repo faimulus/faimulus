@@ -2,6 +2,8 @@
 
 Faimulus uses two server-side WebSocket streams. Both send JSON text frames and support replay by monotonically increasing sequence.
 
+With [resource isolation](../operations/security-and-recovery.md#identity-and-ownership) enabled, include the same bearer and identity headers on each WebSocket upgrade as on resource HTTP requests. The server scopes application snapshots, replay, and live events to the caller's principal; the run stream is available only to the run's owner. Keep replay cursors separate per principal.
+
 ## Application stream
 
 Connect to `/api/events`, optionally with `?after=<sequence>`. A new connection first receives a snapshot of pending interactions. If `after` is provided, replay then starts from the first persisted event with a sequence greater than `after`.

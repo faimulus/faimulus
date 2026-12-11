@@ -9,6 +9,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 
 - Added opt-in, schema-validated workflow state with explicit node bindings, checkpoint persistence, and read/write metadata in workflow graphs.
+- Added `fromInput`, `fromPrevious`, and `fromResource` bindings. Lazy file-memory resources are read once per workflow invocation and preserve loaded values across checkpoints. Workflow graphs show the resource type and source, not its contents.
+- Added optional `toolName` to `GET /api/workflows` for workflows published as tools.
+- Added per-workflow permission profiles for locally hosted channel instances. Operators can select optional manifest permissions and tools from shared permission sets attached to a workflow. Shared set management uses `CHANNEL_PERMISSION_ADMIN_KEY`.
+- Added direct assignment of shared tool sets to local channel instances without attaching or republishing a workflow. Only approved items are available, and approvals are rechecked during tool discovery and invocation, including after resume.
+- Added full workspace reload through `application.workspace.reload()` and `POST /api/workspace/reload`. Reload validates workflows, provider/model, memory and toolset configuration, and provider, memory and channel drivers before publishing. Queued, running and suspended runs retain their runtime snapshot until process restart. Only affected channel instances restart; failed cutovers try to restore them and report any unavailable instances.
+- Added opt-in resource isolation (`ISOLATE_RESOURCES=true`) for user, service and channel principals. Run controls, history, exports, interactions, schedules and WebSocket events are scoped to the authenticated owner. Private memory is partitioned by owner and requires an owner-aware driver; intentionally shared memory can opt out with `visibility: shared`.
+- Added schedule authorization in isolation mode. The server checks current workflow access and capability grants at creation and before queueing each occurrence, without needing a live user session or broadening the original consent. These runs use the built-in runner.
+
+### Changed
+
+- **Breaking for core integrators:** Custom `FaimulusApplication` implementations must provide `workspace.reload()`; custom `RunStore` implementations must provide `findBySourceKey()` and honor owner filters when isolation is enabled. Custom `ChannelStore` implementations must support permission profiles, and `LocalFaimulusClient` now takes an options object with run, channel and tool-lookup dependencies.
+- External HTTP runners must advertise the `workflow-state` runtime capability to receive workflows that declare state, including supplied child workflows.
+- Enabling resource isolation does not assign owners to legacy records. Ownerless runs, interactions and schedules are not accessible through the scoped APIs, and legacy queued runs, schedule occurrences and pending callbacks are not dispatched in isolation mode.
+
+### Fixed
+
+- Restored the preceding output when resuming routed workflow execution so resumed nodes can read it.
+- Fixed locked workspace driver dependency installation on Windows and kept older dependency versions available to runs pinned to earlier workspace snapshots.
 
 ## [0.2.1] - 2026-12-03
 

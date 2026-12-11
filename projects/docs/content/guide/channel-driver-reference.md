@@ -196,9 +196,10 @@ services:
         read_only: true
 ```
 
-At startup, Faimulus installs locked production dependencies into an
-application-owned cache below `RUN_DATA_DIR`. Dependency versions are reused
-within that process. Set `WORKSPACE_DRIVER_DEPENDENCY_ROOT` only to use a
+At startup and during workspace reload, Faimulus installs missing locked
+production dependencies into an application-owned cache below `RUN_DATA_DIR`.
+Unchanged versions are reused, and older versions stay available to runs
+using an earlier snapshot. Set `WORKSPACE_DRIVER_DEPENDENCY_ROOT` only to use a
 preinstalled tree instead. Driver and dependency lifecycle code is fully trusted
 and runs with the server's process permissions. Registry access is required when
 a new dependency hash is first installed.

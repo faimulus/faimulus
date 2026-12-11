@@ -18,15 +18,15 @@ See [Debug runs](./debugging) for request examples and pause/resume behavior.
 
 `GET /api/webhooks` lists discovered workflows that declare a webhook. Each gets `/api/webhooks/<id>` and, when enabled, `/api/webhooks/<id>/async`. JSON requests reserve `debug` and `callbackUrl` as execution controls. Single-file and mixed multipart requests validate configured field, count, byte, total-size, and MIME rules, then pass base64 file data to the workflow. Mixed multipart requests may combine typed text fields with repeated file fields.
 
-`GET /api/webhooks/:id/runs` lists active runs. Faimy and other trusted archive clients can use `GET /api/webhooks/:id/runs/history?limit=100&cursor=...` to page through retained terminal runs. This history endpoint requires a valid application API key and returns `{ runs, nextCursor }`; `nextCursor` is `null` at the end.
+`GET /api/webhooks/:id/runs` lists active runs. Faimy and other trusted archive clients can use `GET /api/webhooks/:id/runs/history?limit=100&cursor=...` to page through retained terminal runs. The authenticated history endpoint returns `{ runs, nextCursor }`; `nextCursor` is `null` at the end.
 
-Both synchronous and asynchronous webhook execution calls require an application API key:
+Without resource isolation, both synchronous and asynchronous webhook execution calls use the application API key:
 
 ```http
 Authorization: Bearer <application-api-key>
 ```
 
-Set this bearer token through `APPLICATION_API_KEY` in the server environment.
+Set this bearer token through `APPLICATION_API_KEY` in the server environment. With [resource isolation](./security-and-recovery.md#identity-and-ownership) enabled, authenticate webhook launches, run history, and other run requests as the resource owner. Send the application API key with the trusted user identity header, or a provisioned service key for an unattended caller.
 
 Manifest response mappings turn configuration, dependency, workflow, and fallback failures into stable public HTTP status/code/message triples. Preserve `x-request-id` when reporting a failure.
 

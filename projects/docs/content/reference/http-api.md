@@ -2,6 +2,8 @@
 
 All error responses use `{ "error": { "code": string, "message": string, "requestId": string, "details"?: unknown } }` unless a separately deployed service documents otherwise. The same correlation ID is returned in `x-request-id`. Production omits private diagnostic causes; non-production may include the cause under `details`.
 
+With [resource isolation](../operations/security-and-recovery.md#resource-isolation-behind-faimy) enabled, run, interaction, schedule, and workspace memory inspection requests require an authenticated resource principal. Lists are scoped to that principal, and another owner's records are not found by ID. The application bearer key alone does not identify a user.
+
 ## Server health and runs
 
 | Method | Path                     | Result                                                                              |
@@ -67,6 +69,12 @@ Workflow graph responses include optional node-level `reads` and `writes`
 arrays for declared state bindings. The arrays contain field names only, not
 the values from any run. They do not change the graph's execution edges.
 
+When a workflow declares lazy resources, its graph includes a top-level
+`resources` object keyed by resource name. Entries describe the resource type
+and its memory source binding, not other arguments or loaded contents.
+`GET /api/workflows` includes `toolName` when the manifest publishes the
+workflow as a tool. This name may differ from the workflow ID.
+
 Synchronous webhook calls are recorded as runs unless the manifest sets `webhook.recordRuns: false`.
 
 Example multipart request:
@@ -95,7 +103,7 @@ a suspended run includes `interactionRequest` with its request ID, questions,
 `X-Faimulus-Interaction-Broadcasted` to the literal `true` or `false` to override
 those defaults.
 
-Webhook execution calls require `Authorization: Bearer <api-key>`. The server reads `APPLICATION_API_KEY` at startup. The corresponding application principal has access to every declared workflow capability.
+Webhook execution calls require `Authorization: Bearer <api-key>`. Without resource isolation, the key from `APPLICATION_API_KEY` grants the application principal access to every declared workflow capability. With isolation enabled, use the application key with the trusted user identity header, or a provisioned service key without a user header.
 
 ## Manual workflow authorization
 
@@ -108,9 +116,15 @@ Webhook execution calls require `Authorization: Bearer <api-key>`. The server re
 
 The authorization exchange requires a principal from `TRUSTED_IDENTITY_HEADER` and rejects capability IDs outside that principal's grants. Pass the returned token as `authorizationToken` to `POST /api/runs` or `POST /api/runs/async`; it is bound to the workflow and principal.
 
-Workflow reload requires a valid bearer API key or a trusted identity header. Discovery is strict and atomic: a failed reload leaves the active workflow set unchanged. Applications using the core runtime can request the same operation with `application.workflows.reload()`.
+Workflow reload requires a valid bearer API key or a trusted identity header. With resource isolation enabled, send the `ISOLATION_ADMIN_API_KEY` bearer credential and a trusted identity header. Discovery is strict and atomic: a failed reload leaves the active workflow set unchanged. Applications using the core runtime can request the same operation with `application.workflows.reload()`.
 
 Workflow validation uses the same loader and node registry as discovery. Submit `{ id, manifestYaml, flowYaml, assets }`, where `assets` maps workflow-relative text-file paths to their contents. The response is `{ valid, issues }`; validation does not publish the package or change the active workflow set.
+
+## Workspace reload
+
+`POST /api/workspace/reload` requires `Authorization: Bearer <APPLICATION_API_KEY>`, including in isolation mode. It takes no request body and reloads workflows, registry configuration, and drivers from the configured workspace sources. The equivalent core API is `application.workspace.reload()`.
+
+On success it returns `200` with `{ "status": "reloaded", "workflowCount": 42 }`. An invalid key returns `401 API_KEY_REQUIRED`. A failed reload returns `503 WORKSPACE_RELOAD_FAILED` without publishing the candidate. A failed channel cutover can also report `error.details.unavailableInstances` if the server could not restore affected instances. See [workspace configuration](../operations/configuration.md#server) for snapshot behavior and restart requirements.
 
 ## Authorization registry
 
@@ -176,7 +190,7 @@ instance/message identity.
 
 ## Channel management API
 
-These routes are served by the Faimulus server and require an admin session when admin authentication is configured.
+With resource isolation enabled, use the `ISOLATION_ADMIN_API_KEY` bearer credential for these management routes, including the channel workflow catalog. Permission-specific routes can use the separate permission admin key described below. Callbacks always use signature authentication instead.
 
 | Method                   | Path                                               | Result                                                        |
 | ------------------------ | -------------------------------------------------- | ------------------------------------------------------------- |
@@ -192,7 +206,7 @@ Channel workflow completions are normally delivered in-process. The callback end
 
 ### Local channel tool permissions
 
-Send `Authorization: Bearer <channel-permission-admin-key>` from the trusted backend for the following management calls. Configure the secret with `CHANNEL_PERMISSION_ADMIN_KEY`, not `APPLICATION_API_KEY`, and do not send it to the browser. If unset, shared set management and shared selection changes are unavailable.
+Send `Authorization: Bearer <channel-permission-admin-key>` from the trusted backend for the following management calls. Configure the secret with `CHANNEL_PERMISSION_ADMIN_KEY`, not `APPLICATION_API_KEY`, and do not send it to the browser. In isolation mode, `ISOLATION_ADMIN_API_KEY` also serves as the permission admin key if `CHANNEL_PERMISSION_ADMIN_KEY` is unset. Without a permission admin key, shared set management and shared selection changes are unavailable.
 
 Shared set paths below are relative to `/api/channels/host/shared-permission-sets`.
 
@@ -253,7 +267,7 @@ Content-Type: application/json
 
 The `200` response echoes the saved selections: `{"permissionIds":null,"sharedPermissionIds":["<profile-permission-id>"]}`. Use `permissionIds: []` to disable the explicitly optional manifest permissions, or `null` to restore manifest defaults. Omitting `sharedPermissionIds` leaves the shared selection unchanged; use `[]` to clear it. An invalid ID returns `400` without changing either selection. After a stale shared ID error, reload the profile catalog rather than reusing the old ID. An authorized DELETE on the same path clears both layers and returns `204`.
 
-The application API key still works for profile GET, manifest-only PUT, and DELETE of a profile with no shared selection. Shared PUT and DELETE of a profile with a shared selection require the separate administrator key; the application key receives `403` for those changes. No other channel or webhook auth changes.
+Without resource isolation, the application API key works for profile GET, manifest-only PUT, and DELETE of a profile with no shared selection. Shared PUT and DELETE of a profile with a shared selection require the separate administrator key; the application key receives `403` for those changes. With isolation enabled, the application key cannot manage local channel profiles.
 
 ### Direct Shared Tool Set assignments to channel instances
 
@@ -315,7 +329,7 @@ remain on the host.
 | Method | Path                          | Result                                                              |
 | ------ | ----------------------------- | ------------------------------------------------------------------- |
 | `GET`  | `/api/memory/drivers`         | Registered memory driver descriptors and JSON schemas               |
-| `GET`  | `/api/memories`               | Immutable startup memory definitions from `config/memories.yaml`    |
+| `GET`  | `/api/memories`               | Active memory definitions from `config/memories.yaml`               |
 | `GET`  | `/api/memories/:name/content` | Driver-backed named memory content for supported memory definitions |
 
 There are no memory mutation endpoints.
