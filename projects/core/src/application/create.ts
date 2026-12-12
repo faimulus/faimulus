@@ -150,6 +150,30 @@ async function composeApplication(
   runDataDir: string,
   driverCache: WorkspaceDriverCache,
 ): Promise<FaimulusApplication> {
+  const concurrencySetting =
+    options.asyncConcurrency ?? environment["ASYNC_RUN_CONCURRENCY"] ?? 1;
+  const concurrency = Number(concurrencySetting);
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1)
+    throw new FaimulusError(
+      "ASYNC_RUN_CONCURRENCY_INVALID",
+      "ASYNC_RUN_CONCURRENCY must be a positive safe integer.",
+      "configuration",
+    );
+  const retentionSetting =
+    options.runRetentionDays ?? environment["ASYNC_RUN_RETENTION_DAYS"] ?? 7;
+  const retentionDays = Number(retentionSetting);
+  if (
+    String(retentionSetting).trim() === "" ||
+    retentionDays < 0 ||
+    !Number.isFinite(
+      new Date(Date.now() - retentionDays * 86_400_000).getTime(),
+    )
+  )
+    throw new FaimulusError(
+      "ASYNC_RUN_RETENTION_DAYS_INVALID",
+      "ASYNC_RUN_RETENTION_DAYS must be a non-negative number within the supported date range.",
+      "configuration",
+    );
   const workspaceSources = resolveWorkspaceSources(
     options.workspaceSources,
     environment,
@@ -523,9 +547,7 @@ async function composeApplication(
       return retained.workflow;
     },
     log: logger,
-    concurrency:
-      options.asyncConcurrency ??
-      Number(environment["ASYNC_RUN_CONCURRENCY"] ?? 1),
+    concurrency,
     callbackAllowedHosts:
       options.callbackAllowedHosts ??
       (environment["ASYNC_CALLBACK_ALLOWED_HOSTS"] ?? "")
@@ -538,9 +560,7 @@ async function composeApplication(
       channelIntegrations.callbackSecret(run.integrationId),
     callbackFetch: options.callbackFetch,
     callbackResolveHostname: options.callbackResolveHostname,
-    retentionDays:
-      options.runRetentionDays ??
-      Number(environment["ASYNC_RUN_RETENTION_DAYS"] ?? 7),
+    retentionDays,
     applicationEvents,
   });
   const launches = new WorkflowLaunchService(

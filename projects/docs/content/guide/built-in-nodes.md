@@ -28,6 +28,8 @@ AI-oriented nodes (`llm-prompt`, `ai-router`, `agent-request`) reference semanti
 
 External script modules export `main`, which receives resolved fields as arguments. File access is bounded during workflow loading, but execution itself is trusted. Declare an output schema when downstream nodes depend on a stable shape.
 
+Each script runs in a separate worker. The worker is terminated on timeout or run cancellation; work started in another process or service is not rolled back. Inputs and outputs cross the worker boundary as data, not live object references or functions.
+
 ## HTTP safety
 
 The host supplies allowed schemes, hosts, and ports plus a secret resolver. Authentication refers to secret names rather than embedding values in YAML. Redirect targets are rechecked against policy. Non-idempotent retries require explicit opt-in.

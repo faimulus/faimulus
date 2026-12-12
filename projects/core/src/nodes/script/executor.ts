@@ -1,8 +1,14 @@
 import path from "node:path";
-import vm from "node:vm";
-import { createRequire } from "node:module";
+import { Worker } from "node:worker_threads";
 import ts from "typescript";
 import { diagnosticErrorMessage } from "../../errors";
+import { decode, encode } from "./wire.js";
+
+class ScriptTimeoutError extends Error {}
+
+type ScriptReply =
+  | { ok: true; output: ReturnType<typeof encode> }
+  | { ok: false; message: string };
 
 /**
  * Splits a function parameter list while respecting nested syntax and quoted
@@ -128,66 +134,58 @@ export async function executeRawScript(
 }
 
 /**
- * Creates an isolated VM global, evaluates the compiled module, and invokes
- * its exported `main` function with inputs matched to parameter names.
+ * Gives trusted scripts their own event loop so both synchronous execution
+ * and outstanding asynchronous work can be stopped.
  */
 async function executeRawScriptOutput(
   source: string,
   filePath: string,
   inputs: Record<string, unknown>,
+  timeoutMs = 30_000,
+  signal?: AbortSignal,
 ): Promise<unknown> {
-  const compiled = compileTypeScriptToCommonJs(source, filePath);
-  const localRequire = createRequire(filePath);
-
-  const script = new vm.Script(
-    `(function (exports, module, require, __dirname, __filename) {${compiled}\n})`,
-    { filename: filePath },
-  );
-
-  const vmContext = vm.createContext({
-    console,
-    fetch: globalThis.fetch,
-    FormData: globalThis.FormData,
-    Blob: globalThis.Blob,
-    URL,
-    TextEncoder,
-    TextDecoder,
-    setTimeout,
-    clearTimeout,
-    Buffer,
-  });
-
-  const wrapper = script.runInContext(vmContext, { timeout: 2000 }) as (
-    exports: Record<string, unknown>,
-    module: { exports: Record<string, unknown> },
-    require: NodeJS.Require,
-    __dirname: string,
-    __filename: string,
-  ) => void;
-
-  const moduleRef = { exports: {} as Record<string, unknown> };
-  wrapper(
-    moduleRef.exports,
-    moduleRef,
-    localRequire,
-    path.dirname(filePath),
-    filePath,
-  );
-
-  const mainFn = moduleRef.exports.main;
-  if (typeof mainFn !== "function") {
-    throw new Error(`Script ${filePath} must export a 'main' function`);
-  }
-
+  signal?.throwIfAborted();
+  const started = performance.now();
+  const filename = path.resolve(filePath);
+  const compiled = compileTypeScriptToCommonJs(source, filename);
   const paramNames = extractMainParameterNames(source);
   const args =
     paramNames.length > 0
       ? paramNames.map((name) => inputs[name])
       : Object.values(inputs);
 
-  return await (mainFn as (...params: unknown[]) => Promise<unknown> | unknown)(
-    ...args,
+  const workerData = { compiled, filename, args: encode(args) };
+  const timeoutError = new ScriptTimeoutError(
+    `Script timed out after ${timeoutMs}ms`,
   );
+  const remaining = timeoutMs - (performance.now() - started);
+  if (remaining <= 0) throw timeoutError;
+  const worker = new Worker(path.join(__dirname, "worker.js"), { workerData });
+  let timeout: NodeJS.Timeout | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    const reply = await new Promise<ScriptReply>((resolve, reject) => {
+      worker.once("message", resolve);
+      worker.once("error", reject);
+      worker.once("exit", (code) =>
+        reject(
+          new Error(`Script worker exited without a result (code ${code}).`),
+        ),
+      );
+      timeout = setTimeout(() => reject(timeoutError), remaining);
+      if (signal) {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+        if (signal.aborted) onAbort();
+      }
+    });
+    if (!reply.ok) throw new Error(reply.message);
+    return decode(reply.output);
+  } finally {
+    if (timeout) clearTimeout(timeout);
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
+    await worker.terminate();
+  }
 }
 
 /**
@@ -198,23 +196,20 @@ export async function executeScript(
   source: string,
   filePath: string,
   inputs: Record<string, unknown>,
-  timeoutMs = 30000,
+  timeoutMs = 30_000,
+  signal?: AbortSignal,
 ): Promise<import("../../workflow/contracts").NodeExecutionEnvelope> {
   const startedAtMs = Date.now();
   const startedAt = new Date(startedAtMs).toISOString();
 
   try {
-    let timeout: NodeJS.Timeout | undefined;
-    const output = await Promise.race([
-      executeRawScriptOutput(source, filePath, inputs),
-      new Promise<never>((_, reject) => {
-        timeout = setTimeout(() => {
-          reject(new Error(`Script timed out after ${timeoutMs}ms`));
-        }, timeoutMs);
-      }),
-    ]).finally(() => {
-      if (timeout) clearTimeout(timeout);
-    });
+    const output = await executeRawScriptOutput(
+      source,
+      filePath,
+      inputs,
+      timeoutMs,
+      signal,
+    );
     const completedAtMs = Date.now();
     return {
       status: "success",
@@ -229,7 +224,7 @@ export async function executeScript(
   } catch (error) {
     const completedAtMs = Date.now();
     const diagnosticMessage = diagnosticErrorMessage(error);
-    const timedOut = diagnosticMessage.includes("timed out");
+    const timedOut = error instanceof ScriptTimeoutError;
     return {
       status: "failure",
       error: {

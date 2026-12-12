@@ -54,6 +54,7 @@ export interface AsyncDispatcherOptions {
 }
 
 const MAX_CALLBACK_ATTEMPTS = 5;
+const CALLBACK_TIMEOUT_MS = 10_000;
 const BACKOFF_MS = [1_000, 5_000, 30_000, 120_000, 600_000];
 const silentDispatcherLogger: AsyncDispatcherLogger = {
   debug: () => undefined,
@@ -179,6 +180,8 @@ export class AsyncDispatcher {
   private timer?: NodeJS.Timeout;
   private stopped = false;
   private ticking = false;
+  private delivery?: Promise<void>;
+  private readonly deliveryShutdown = new AbortController();
   private readonly log: AsyncDispatcherLogger;
 
   constructor(private readonly options: AsyncDispatcherOptions) {
@@ -194,14 +197,16 @@ export class AsyncDispatcher {
     );
     if (recovered > 0) await this.tick();
     const interval = this.options.pollIntervalMs ?? 250;
-    this.timer = setInterval(() => this.scheduleTick(), interval);
+    this.timer = setInterval(() => this.wake(), interval);
     this.timer.unref();
     await this.tick();
+    this.scheduleDelivery();
   }
 
   /** Signals the async dispatcher to check for newly available work. */
   wake(): void {
     this.scheduleTick();
+    this.scheduleDelivery();
   }
 
   /** Executes an already running run outside the queue and settles it. */
@@ -217,6 +222,7 @@ export class AsyncDispatcher {
   /** Stops the async dispatcher and waits for active work to settle. */
   async stop(): Promise<void> {
     this.stopped = true;
+    this.deliveryShutdown.abort();
     if (this.timer) clearInterval(this.timer);
     while (this.ticking) await new Promise((resolve) => setImmediate(resolve));
     while (this.slotWaiters.length) {
@@ -225,6 +231,7 @@ export class AsyncDispatcher {
       waiter.reject(new Error("Dispatcher stopped"));
     }
     await Promise.allSettled([...this.tasks]);
+    await this.delivery;
     this.log.info({}, "async dispatcher stopped");
   }
 
@@ -281,8 +288,7 @@ export class AsyncDispatcher {
 
   private async tick(): Promise<void> {
     if (this.stopped || this.ticking) return;
-    // Serializing ticks keeps claim, delivery, and retention work from
-    // overlapping when both the poll timer and an explicit wake fire together.
+    // Both the poll timer and an explicit wake can try to claim work.
     this.ticking = true;
     try {
       this.drainSlotWaiters();
@@ -329,20 +335,36 @@ export class AsyncDispatcher {
           });
         this.tasks.add(task);
       }
-      await this.deliverCallbacks();
-      await this.deliverInteractionRequests();
-      const before = new Date(
-        Date.now() - (this.options.retentionDays ?? 7) * 86_400_000,
-      ).toISOString();
-      const deleted = await this.options.store.deleteExpired(before);
-      if (deleted > 0)
-        this.log.info(
-          { deletedRunCount: deleted, before },
-          "expired async runs deleted",
-        );
     } finally {
       this.ticking = false;
     }
+  }
+
+  private scheduleDelivery(): void {
+    if (this.stopped || this.delivery) return;
+    this.delivery = this.deliverAndPrune()
+      .catch((error) =>
+        this.log.error({ err: error }, "async callback delivery cycle failed"),
+      )
+      .finally(() => {
+        this.delivery = undefined;
+      });
+  }
+
+  private async deliverAndPrune(): Promise<void> {
+    await this.deliverCallbacks();
+    if (this.stopped) return;
+    await this.deliverInteractionRequests();
+    if (this.stopped) return;
+    const before = new Date(
+      Date.now() - (this.options.retentionDays ?? 7) * 86_400_000,
+    ).toISOString();
+    const deleted = await this.options.store.deleteExpired(before);
+    if (deleted > 0)
+      this.log.info(
+        { deletedRunCount: deleted, before },
+        "expired async runs deleted",
+      );
   }
 
   private async execute(
@@ -392,8 +414,10 @@ export class AsyncDispatcher {
       10,
       this.options.ownedOnly,
     );
-    for (const run of runs)
+    for (const run of runs) {
+      if (this.stopped) break;
       if (!this.options.ownedOnly || run.owner) await this.deliverCallback(run);
+    }
   }
 
   private async deliverInteractionRequests(): Promise<void> {
@@ -402,16 +426,42 @@ export class AsyncDispatcher {
       10,
       this.options.ownedOnly,
     );
-    for (const request of requests)
+    for (const request of requests) {
+      if (this.stopped) break;
       if (!this.options.ownedOnly || request.run.owner)
         await this.deliverInteractionRequest(request);
+    }
+  }
+
+  /** Bounds DNS and HTTP; shutdown leaves retry state intact. */
+  private async attemptDelivery(
+    send: (signal: AbortSignal) => Promise<Response>,
+  ): Promise<Response> {
+    const signal = AbortSignal.any([
+      this.deliveryShutdown.signal,
+      AbortSignal.timeout(CALLBACK_TIMEOUT_MS),
+    ]);
+    signal.throwIfAborted();
+    let abort: (() => void) | undefined;
+    try {
+      return await Promise.race([
+        new Promise<never>((_, reject) => {
+          abort = () => reject(signal.reason);
+          signal.addEventListener("abort", abort, { once: true });
+        }),
+        send(signal),
+      ]);
+    } finally {
+      if (abort) signal.removeEventListener("abort", abort);
+    }
   }
 
   private async deliverInteractionRequest(
     request: InteractionRequestRecord,
   ): Promise<void> {
     const run = request.run;
-    if (!run.callbackUrl || !run.integrationId) return;
+    const { callbackUrl, integrationId } = run;
+    if (!callbackUrl || !integrationId) return;
     const attempts = request.deliveryAttempts + 1;
     try {
       const body = JSON.stringify({
@@ -436,18 +486,22 @@ export class AsyncDispatcher {
       // Sign the exact bytes sent over the wire so receivers can authenticate
       // the event before parsing or acting on its contents.
       const signature = createHmac("sha256", secret).update(body).digest("hex");
-      const response = await (this.options.fetch ?? fetch)(run.callbackUrl, {
-        method: "POST",
-        redirect: "manual",
-        body,
-        headers: {
-          "content-type": "application/json",
-          "x-faimulus-event": "workflow.interaction-request.required",
-          "x-faimulus-run-id": run.id,
-          "x-faimulus-channel": run.integrationId,
-          "x-faimulus-signature": `sha256=${signature}`,
-        },
-      });
+      const response = await this.attemptDelivery((signal) =>
+        (this.options.fetch ?? fetch)(callbackUrl, {
+          signal,
+          method: "POST",
+          redirect: "manual",
+          body,
+          headers: {
+            "content-type": "application/json",
+            "x-faimulus-event": "workflow.interaction-request.required",
+            "x-faimulus-run-id": run.id,
+            "x-faimulus-channel": integrationId,
+            "x-faimulus-signature": `sha256=${signature}`,
+          },
+        }),
+      );
+      void response.body?.cancel().catch(() => undefined);
       if (!response.ok)
         throw new Error(`Callback returned HTTP ${response.status}`);
       await this.options.store.updateInteractionRequestDelivery(
@@ -459,11 +513,12 @@ export class AsyncDispatcher {
           asyncRunId: run.id,
           continuationId: request.continuationId,
           attempt: attempts,
-          callbackHost: callbackHost(run.callbackUrl),
+          callbackHost: callbackHost(callbackUrl),
         },
         "interaction request callback delivered",
       );
     } catch (error) {
+      if (this.stopped) return;
       const exhausted = attempts >= MAX_CALLBACK_ATTEMPTS;
       // Retry state is persisted rather than held by the dispatcher, preserving
       // delivery attempts across restarts and multi-process hand-offs.
@@ -501,13 +556,7 @@ export class AsyncDispatcher {
     if (!run.callbackUrl) return;
     const attempts = run.callbackAttempts + 1;
     try {
-      const url = run.integrationId
-        ? new URL(run.callbackUrl).toString()
-        : await validateCallbackUrl(
-            run.callbackUrl,
-            this.options.callbackAllowedHosts ?? [],
-            this.options.resolveHostname,
-          );
+      const callbackUrl = run.callbackUrl;
       const body = JSON.stringify(callbackPayload(run));
       const secret = run.integrationId
         ? this.options.callbackSecretForRun?.(run)
@@ -519,20 +568,32 @@ export class AsyncDispatcher {
           "configuration",
         );
       const signature = createHmac("sha256", secret).update(body).digest("hex");
-      const response = await (this.options.fetch ?? fetch)(url, {
-        method: "POST",
-        redirect: "manual",
-        body,
-        headers: {
-          "content-type": "application/json",
-          "x-faimulus-event": "workflow.run.completed",
-          "x-faimulus-run-id": run.id,
-          ...(run.integrationId
-            ? { "x-faimulus-channel": run.integrationId }
-            : {}),
-          "x-faimulus-signature": `sha256=${signature}`,
-        },
+      const response = await this.attemptDelivery(async (signal) => {
+        const url = run.integrationId
+          ? new URL(callbackUrl).toString()
+          : await validateCallbackUrl(
+              callbackUrl,
+              this.options.callbackAllowedHosts ?? [],
+              this.options.resolveHostname,
+            );
+        signal.throwIfAborted();
+        return (this.options.fetch ?? fetch)(url, {
+          signal,
+          method: "POST",
+          redirect: "manual",
+          body,
+          headers: {
+            "content-type": "application/json",
+            "x-faimulus-event": "workflow.run.completed",
+            "x-faimulus-run-id": run.id,
+            ...(run.integrationId
+              ? { "x-faimulus-channel": run.integrationId }
+              : {}),
+            "x-faimulus-signature": `sha256=${signature}`,
+          },
+        });
       });
+      void response.body?.cancel().catch(() => undefined);
       if (!response.ok)
         throw new FaimulusError(
           "CALLBACK_DEPENDENCY_UNAVAILABLE",
@@ -548,11 +609,12 @@ export class AsyncDispatcher {
         {
           asyncRunId: run.id,
           attempt: attempts,
-          callbackHost: callbackHost(url),
+          callbackHost: callbackHost(callbackUrl),
         },
         "async run callback delivered",
       );
     } catch (error) {
+      if (this.stopped) return;
       const exhausted = attempts >= MAX_CALLBACK_ATTEMPTS;
       const failure = describeError(error, {
         code: exhausted

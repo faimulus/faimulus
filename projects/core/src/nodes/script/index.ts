@@ -65,7 +65,7 @@ export const scriptNodeDefinition: NodeTypeDefinition<ScriptNodeDef> = {
     const loaded = await context.readText(inline);
     return { ...node, script: { ...node.script, source: loaded } };
   },
-  execute: async (node, { input }) => {
+  execute: async (node, { input, runtime }) => {
     const source = node.script.source;
     if (!("content" in source) || typeof source.content !== "string")
       return failure(
@@ -76,7 +76,8 @@ export const scriptNodeDefinition: NodeTypeDefinition<ScriptNodeDef> = {
       source.content,
       source.path ?? path.resolve(process.cwd(), `${node.id}.ts`),
       input,
-      node.timeoutMs ?? 30000,
+      node.timeoutMs,
+      runtime?.options.signal,
     );
   },
 };

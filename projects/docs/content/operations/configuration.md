@@ -37,7 +37,9 @@ Values below are environment variables unless noted. Empty optional secrets disa
 
 `NODE_ENV=test` selects in-memory databases, silent logging, and a test API key in server test paths. Workflow HTTP secret names and `${NAME}` references in workspace configuration resolve from the server environment. These names are application-defined rather than dedicated server settings. The stock workspace does not require any workflow or AI-provider secrets because its provider and model registries are empty.
 
-`ASYNC_RUN_CONCURRENCY` sets the maximum number of active durable runs. Additional accepted async runs stay queued until a slot is available. `ASYNC_RUN_RETENTION_DAYS` controls terminal run cleanup.
+`ASYNC_RUN_CONCURRENCY` sets the maximum number of active durable runs and must be a positive integer. Additional accepted async runs stay queued until a slot is available. `ASYNC_RUN_RETENTION_DAYS` controls terminal run cleanup and must be a non-negative number. Invalid values stop startup with a configuration error.
+
+Asynchronous HTTP callback delivery runs independently of the workflow queue. Each delivery attempt has a 10-second deadline. Shutdown aborts in-progress delivery without consuming a retry attempt.
 
 Workspace discovery runs at startup. The default `strict` mode requires all configured workflows and drivers to load. `WORKSPACE_DISCOVERY_MODE=degraded` keeps healthy packages available, logs each skipped package, and returns HTTP 503 from `/ready` with sanitized issue summaries.
 

@@ -2,9 +2,10 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "composite": true,
+    "allowJs": true,
     "rootDir": "src",
     "outDir": "dist",
     "tsBuildInfoFile": "../../dist/projects/core.tsbuildinfo"
   },
-  "include": ["src/**/*.ts"]
+  "include": ["src/**/*.ts", "src/nodes/script/*.js"]
 }

@@ -20,6 +20,22 @@ import {
   workflowReferenceKey,
 } from "../src";
 
+it.each([
+  ["ASYNC_RUN_CONCURRENCY", "not-a-number"],
+  ["ASYNC_RUN_CONCURRENCY", "0"],
+  ["ASYNC_RUN_CONCURRENCY", "1.5"],
+  ["ASYNC_RUN_RETENTION_DAYS", ""],
+  ["ASYNC_RUN_RETENTION_DAYS", "-1"],
+  ["ASYNC_RUN_RETENTION_DAYS", "Infinity"],
+])("rejects invalid %s at application creation (%s)", async (name, value) => {
+  await expect(
+    createFaimulusApplication({ environment: { [name]: value } }),
+  ).rejects.toMatchObject({
+    code: `${name}_INVALID`,
+    category: "configuration",
+  });
+});
+
 const source = (sourcePath: string) => ({
   id: "application",
   path: sourcePath,

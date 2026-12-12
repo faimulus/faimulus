@@ -2,6 +2,7 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "rootDir": ".",
+    "allowJs": true,
     "noEmit": true,
     "types": ["node", "vitest/globals"]
   },
