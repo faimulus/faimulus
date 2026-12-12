@@ -72,6 +72,8 @@ class HttpMcpClient {
       return;
     }
 
+    const startupTimeoutMs =
+      this.definition.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
     const initialization = await this.request(
       "initialize",
       {
@@ -82,14 +84,20 @@ class HttpMcpClient {
           version: "0.0.0-dev",
         },
       },
-      this.definition.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS,
+      startupTimeoutMs,
     );
     if (
       isRecord(initialization) &&
       typeof initialization.protocolVersion === "string"
     )
       this.protocolVersion = initialization.protocolVersion;
-    await this.notify("notifications/initialized", {});
+    await this.send(
+      { jsonrpc: "2.0", method: "notifications/initialized", params: {} },
+      "notifications/initialized",
+      startupTimeoutMs,
+      true,
+      this.definition.signal,
+    );
     this.started = true;
   }
 
@@ -252,20 +260,6 @@ class HttpMcpClient {
     }
 
     return parsed.result;
-  }
-
-  private async notify(method: string, params: unknown): Promise<void> {
-    await this.send(
-      {
-        jsonrpc: "2.0",
-        method,
-        params,
-      },
-      method,
-      this.definition.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
-      true,
-      this.definition.signal,
-    );
   }
 
   private async send(

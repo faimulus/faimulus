@@ -7,6 +7,7 @@ import type { FaimulusApplication } from "@faimulus/core/application";
 import type { FastifyInstance } from "fastify";
 import { errorBody } from "../http/errors";
 import { trustedProxyPrincipal } from "../runtime/authorization/http";
+import type { ResourceAccess } from "../runtime/authorization/access";
 
 interface WorkflowValidationRequest {
   id: string;
@@ -30,6 +31,7 @@ export function registerWorkflowRoutes(
     application: FaimulusApplication;
     authorizationStore: AuthorizationStore;
     trustedIdentityHeader?: string;
+    access?: ResourceAccess;
   },
 ): void {
   app.post<{ Body: WorkflowValidationRequest }>(
@@ -70,25 +72,29 @@ export function registerWorkflowRoutes(
   );
 
   app.post("/api/workflows/reload", async (request, reply) => {
-    const principal = trustedProxyPrincipal(
-      request.headers,
-      dependencies.trustedIdentityHeader,
-    );
-    const token = request.headers.authorization?.startsWith("Bearer ")
-      ? request.headers.authorization.slice(7)
-      : undefined;
-    const apiKey = token
-      ? dependencies.authorizationStore.authenticateApiKey(token)
-      : undefined;
-    if (!principal && !apiKey)
-      return reply
-        .status(401)
-        .send(
-          errorBody(
-            "AUTHENTICATION_REQUIRED",
-            "A valid API key or trusted identity is required.",
-          ),
-        );
+    if (dependencies.access?.enabled) {
+      dependencies.access.requireAdmin(request.headers);
+    } else {
+      const principal = trustedProxyPrincipal(
+        request.headers,
+        dependencies.trustedIdentityHeader,
+      );
+      const token = request.headers.authorization?.startsWith("Bearer ")
+        ? request.headers.authorization.slice(7)
+        : undefined;
+      const apiKey = token
+        ? dependencies.authorizationStore.authenticateApiKey(token)
+        : undefined;
+      if (!principal && !apiKey)
+        return reply
+          .status(401)
+          .send(
+            errorBody(
+              "AUTHENTICATION_REQUIRED",
+              "A valid API key or trusted identity is required.",
+            ),
+          );
+    }
     try {
       const workflows = await dependencies.application.workflows.reload();
       return {

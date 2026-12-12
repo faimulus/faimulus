@@ -418,13 +418,32 @@ export interface WorkflowExecutionServiceOptions {
 
 /** Coordinates the workflow execution lifecycle and operations. */
 export class WorkflowExecutionService {
+  private activeExecutions = 0;
+  private executionRevision = 0;
+
   constructor(
     private readonly dependencies: WorkflowExecutionServiceOptions,
     private readonly continuationExecutions?: Map<
       string,
       WorkflowExecutionService
     >,
+    private readonly onExecutionFinished?: () => void,
   ) {}
+
+  get activity() {
+    return { active: this.activeExecutions, revision: this.executionRevision };
+  }
+
+  private async trackExecution<T>(execute: () => Promise<T>): Promise<T> {
+    this.activeExecutions++;
+    this.executionRevision++;
+    try {
+      return await execute();
+    } finally {
+      this.activeExecutions--;
+      this.onExecutionFinished?.();
+    }
+  }
 
   /** Resolves an exact tool name without borrowing a user's credentials. */
   async hasRegisteredTool(
@@ -620,42 +639,44 @@ export class WorkflowExecutionService {
     sessionId?: string,
     signal?: AbortSignal,
   ): Promise<WorkflowRunResult> {
-    const result = await this.withCatalog(
-      async (
-        catalog,
-        remoteToolsets,
-        modelCatalog,
-        remoteModels,
-        toolPolicies,
-      ) =>
-        runWorkflow(
-          workflow,
-          input,
-          await this.baseOptions(
-            log,
+    return this.trackExecution(async () => {
+      const result = await this.withCatalog(
+        async (
+          catalog,
+          remoteToolsets,
+          modelCatalog,
+          remoteModels,
+          toolPolicies,
+        ) =>
+          runWorkflow(
             workflow,
-            catalog,
-            remoteToolsets,
-            modelCatalog,
-            remoteModels,
-            permissions,
-            authorization,
-            consentAvailable,
-            toolPolicies,
-            onPermissionDecision,
-            sessionId,
-            undefined,
-            signal,
+            input,
+            await this.baseOptions(
+              log,
+              workflow,
+              catalog,
+              remoteToolsets,
+              modelCatalog,
+              remoteModels,
+              permissions,
+              authorization,
+              consentAvailable,
+              toolPolicies,
+              onPermissionDecision,
+              sessionId,
+              undefined,
+              signal,
+            ),
           ),
-        ),
-      { permissions, authorization, signal, logger: log },
-    );
-    if (result.finalEnvelope.status === "suspended")
-      this.continuationExecutions?.set(
-        result.finalEnvelope.continuationId,
-        this,
+        { permissions, authorization, signal, logger: log },
       );
-    return result;
+      if (result.finalEnvelope.status === "suspended")
+        this.continuationExecutions?.set(
+          result.finalEnvelope.continuationId,
+          this,
+        );
+      return result;
+    });
   }
 
   /** Performs the resume operation for the workflow execution service. */
@@ -679,30 +700,32 @@ export class WorkflowExecutionService {
     if (pinned && pinned !== this)
       return pinned.resume(continuationId, input, options, context);
 
-    const result = await this.withCatalog(
-      (catalog, _remoteToolsets, modelCatalog, _remoteModels, toolPolicies) =>
-        resumeWorkflow(continuationId, input, {
-          modelCatalog,
-          toolsetCatalog: catalog,
-          workflowCheckpointStore: this.dependencies.workflowCheckpointStore,
-          memoryCatalog: this.memoryFor(context.authorization),
-          workflowCatalog: this.dependencies.workflowCatalog,
-          secretResolver: this.dependencies.secretResolver,
-          httpPolicy: this.dependencies.httpPolicy,
-          httpTransport: this.dependencies.httpTransport,
-          toolPolicies,
-          ...options,
-        }),
-      context,
-    );
-    if (pinned) {
-      this.continuationExecutions?.delete(continuationId);
-      if (result.finalEnvelope.status === "suspended")
-        this.continuationExecutions?.set(
-          result.finalEnvelope.continuationId,
-          this,
-        );
-    }
-    return result;
+    return this.trackExecution(async () => {
+      const result = await this.withCatalog(
+        (catalog, _remoteToolsets, modelCatalog, _remoteModels, toolPolicies) =>
+          resumeWorkflow(continuationId, input, {
+            modelCatalog,
+            toolsetCatalog: catalog,
+            workflowCheckpointStore: this.dependencies.workflowCheckpointStore,
+            memoryCatalog: this.memoryFor(context.authorization),
+            workflowCatalog: this.dependencies.workflowCatalog,
+            secretResolver: this.dependencies.secretResolver,
+            httpPolicy: this.dependencies.httpPolicy,
+            httpTransport: this.dependencies.httpTransport,
+            toolPolicies,
+            ...options,
+          }),
+        context,
+      );
+      if (pinned) {
+        this.continuationExecutions?.delete(continuationId);
+        if (result.finalEnvelope.status === "suspended")
+          this.continuationExecutions?.set(
+            result.finalEnvelope.continuationId,
+            this,
+          );
+      }
+      return result;
+    });
   }
 }

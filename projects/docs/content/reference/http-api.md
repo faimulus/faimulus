@@ -116,15 +116,15 @@ Webhook execution calls require `Authorization: Bearer <api-key>`. Without resou
 
 The authorization exchange requires a principal from `TRUSTED_IDENTITY_HEADER` and rejects capability IDs outside that principal's grants. Pass the returned token as `authorizationToken` to `POST /api/runs` or `POST /api/runs/async`; it is bound to the workflow and principal.
 
-Workflow reload requires a valid bearer API key or a trusted identity header. With resource isolation enabled, send the `ISOLATION_ADMIN_API_KEY` bearer credential and a trusted identity header. Discovery is strict and atomic: a failed reload leaves the active workflow set unchanged. Applications using the core runtime can request the same operation with `application.workflows.reload()`.
+Without resource isolation, workflow reload requires a valid bearer API key or a trusted identity header. With isolation enabled, use `Authorization: Bearer <ISOLATION_ADMIN_API_KEY>` without an identity header. Discovery is strict and atomic: a failed reload leaves the active workflow set unchanged. Applications using the core runtime can request the same operation with `application.workflows.reload()`.
 
 Workflow validation uses the same loader and node registry as discovery. Submit `{ id, manifestYaml, flowYaml, assets }`, where `assets` maps workflow-relative text-file paths to their contents. The response is `{ valid, issues }`; validation does not publish the package or change the active workflow set.
 
 ## Workspace reload
 
-`POST /api/workspace/reload` requires `Authorization: Bearer <APPLICATION_API_KEY>`, including in isolation mode. It takes no request body and reloads workflows, registry configuration, and drivers from the configured workspace sources. The equivalent core API is `application.workspace.reload()`.
+`POST /api/workspace/reload` requires `Authorization: Bearer <APPLICATION_API_KEY>` without resource isolation, or `Authorization: Bearer <ISOLATION_ADMIN_API_KEY>` with isolation enabled. It takes no request body and reloads workflows, registry configuration, and drivers from the configured workspace sources. The equivalent core API is `application.workspace.reload()`.
 
-On success it returns `200` with `{ "status": "reloaded", "workflowCount": 42 }`. An invalid key returns `401 API_KEY_REQUIRED`. A failed reload returns `503 WORKSPACE_RELOAD_FAILED` without publishing the candidate. A failed channel cutover can also report `error.details.unavailableInstances` if the server could not restore affected instances. See [workspace configuration](../operations/configuration.md#server) for snapshot behavior and restart requirements.
+On success it returns `200` with `{ "status": "reloaded", "workflowCount": 42 }`. An invalid key returns `401 API_KEY_REQUIRED` without isolation or `403 ISOLATION_ADMIN_REQUIRED` with isolation enabled. A failed reload returns `503 WORKSPACE_RELOAD_FAILED` without publishing the candidate. A failed channel cutover can also report `error.details.unavailableInstances` if the server could not restore affected instances. See [workspace configuration](../operations/configuration.md#server) for snapshot behavior and restart requirements.
 
 ## Authorization registry
 

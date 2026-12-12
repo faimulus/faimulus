@@ -113,6 +113,6 @@ memories:
 
 ## Startup and verification
 
-1. Call `POST /api/workspace/reload` with the application API key, or start the server if it is not running.
+1. Call [`POST /api/workspace/reload`](../reference/http-api.md#workspace-reload) with the appropriate reload credential, or start the server if it is not running.
 2. Verify registration through `GET /api/memory/drivers`.
 3. Verify runtime behavior by reading and writing through a workflow node that targets this memory.

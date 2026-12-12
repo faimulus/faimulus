@@ -65,6 +65,44 @@ afterEach(async () => {
 });
 
 describe("application lifecycle", () => {
+  it("shares concurrent start and close calls and waits for startup before stopping", async () => {
+    const calls: string[] = [];
+    let markStarting!: () => void;
+    let finishStartup!: () => void;
+    const starting = new Promise<void>((resolve) => {
+      markStarting = resolve;
+    });
+    const ready = new Promise<void>((resolve) => {
+      finishStartup = resolve;
+    });
+    const app = await application([
+      {
+        async start() {
+          calls.push("start");
+          markStarting();
+          await ready;
+          calls.push("ready");
+        },
+        stop() {
+          calls.push("stop");
+        },
+      },
+    ]);
+
+    const start = app.start();
+    expect(app.start()).toBe(start);
+    await starting;
+    const close = app.close();
+    expect(app.close()).toBe(close);
+    await expect(app.start()).rejects.toThrow(
+      "Application is closing or closed",
+    );
+    expect(calls).toEqual(["start"]);
+    finishStartup();
+    await Promise.all([start, close]);
+    expect(calls).toEqual(["start", "ready", "stop"]);
+  });
+
   it("closes resources in reverse order only once", async () => {
     const calls: string[] = [];
     const logger: RuntimeLogger = {

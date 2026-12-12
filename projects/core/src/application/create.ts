@@ -192,19 +192,23 @@ async function composeApplication(
       "configuration",
     );
   const discoveryIssues: WorkspaceDiscoveryIssue[] = [];
-  const initialWorkflows = await discoverWorkspaceWorkflows(workspaceSources, {
-    strict: discoveryMode === "strict",
-    onIssue: (issue) => {
-      discoveryIssues.push({ kind: "workflow", issue });
-      logger.warn(
-        {
-          directory: issue.directory,
-          cause: issue.cause,
-        },
-        issue.message,
-      );
-    },
-  });
+  const runtimeId = randomUUID();
+  const initialSnapshotId = `${runtimeId}.0`;
+  const initialWorkflows = (
+    await discoverWorkspaceWorkflows(workspaceSources, {
+      strict: discoveryMode === "strict",
+      onIssue: (issue) => {
+        discoveryIssues.push({ kind: "workflow", issue });
+        logger.warn(
+          {
+            directory: issue.directory,
+            cause: issue.cause,
+          },
+          issue.message,
+        );
+      },
+    })
+  ).map((workflow) => ({ ...workflow, runtimeSnapshotId: initialSnapshotId }));
   const loadDrivers = (onIssue?: (issue: WorkspaceDriverIssue) => void) =>
     loadDriversFromSources(
       workspaceSources,
@@ -439,6 +443,7 @@ async function composeApplication(
   ) {
     return {
       workflows,
+      references: new Set<string>(),
       drivers,
       providers,
       memoryDrivers,
@@ -457,6 +462,7 @@ async function composeApplication(
           mcpOAuth,
         },
         continuationExecutions,
+        scheduleRetirement,
       ),
     };
   }
@@ -469,37 +475,67 @@ async function composeApplication(
   );
   type RetainedWorkflow = {
     workflow?: Pick<DiscoveredWorkflow, "flowPath" | "workflow">;
+    fallbackPath?: { flowPath: string; workflowRoot: string };
     execution: WorkflowExecutionService;
+    pendingEnqueues: number;
+    enqueueRevision: number;
   };
+  const retiredSnapshots = new Set<Snapshot>();
   const workflowsByReference = new Map<string, RetainedWorkflow>();
-  const retainWorkflows = ({ workflows, execution }: Snapshot) => {
-    for (const workflow of workflows)
-      workflowsByReference.set(workflowReferenceKey(workflow), {
+  const retainWorkflows = ({ workflows, execution, references }: Snapshot) => {
+    for (const workflow of workflows) {
+      const reference = workflowReferenceKey(workflow);
+      references.add(reference);
+      workflowsByReference.set(reference, {
         workflow,
         execution,
+        pendingEnqueues: 0,
+        enqueueRevision: 0,
       });
+    }
   };
   retainWorkflows(initialSnapshot);
   // A queued or suspended run may return long after its generation stops being
   // current. Keep its catalogs alongside the already-retained workflow.
-  const runtimeForReference = (reference: string) => {
+  const runtimeForReference = (reference: string, recover = false) => {
     const retained = workflowsByReference.get(reference);
     if (retained) return retained;
-    // Older persisted references cannot recover a vanished generation. Pin
-    // them to the live generation on first use in this process.
-    const { execution, workflows } = reloadCoordinator.snapshot;
-    const parsed = parseWorkflowReferenceKey(reference);
-    const fallback: RetainedWorkflow = {
-      execution,
-      workflow: workflows.find(
-        (workflow) =>
-          workflow.origin.sourceId === parsed?.sourceId &&
-          workflow.manifest.id === parsed.workflowId &&
-          workflow.sourceRelativeFlowPath === parsed.sourceRelativeFlowPath,
-      ),
-    };
-    workflowsByReference.set(reference, fallback);
-    return fallback;
+    // Process restarts can recover from the original source, not a new
+    // override. Never substitute a newer generation for one retired here.
+    const snapshotId = reference.split("?snapshot=", 2)[1];
+    if (recover && snapshotId && !snapshotId.startsWith(`${runtimeId}.`)) {
+      const parsed = parseWorkflowReferenceKey(reference);
+      const source = workspaceSources.find(
+        (item) => item.id === parsed?.sourceId,
+      );
+      if (parsed && source) {
+        const { execution, workflows, references } = reloadCoordinator.snapshot;
+        const workflowRoot = path.join(source.path, "workflows");
+        const fallback: RetainedWorkflow = {
+          execution,
+          workflow: workflows.find(
+            (item) =>
+              item.origin.sourceId === parsed.sourceId &&
+              item.manifest.id === parsed.workflowId &&
+              item.sourceRelativeFlowPath === parsed.sourceRelativeFlowPath,
+          ),
+          fallbackPath: {
+            workflowRoot,
+            flowPath: path.resolve(workflowRoot, parsed.sourceRelativeFlowPath),
+          },
+          pendingEnqueues: 0,
+          enqueueRevision: 0,
+        };
+        references.add(reference);
+        workflowsByReference.set(reference, fallback);
+        return fallback;
+      }
+    }
+    throw new FaimulusError(
+      "WORKFLOW_GENERATION_UNAVAILABLE",
+      "The workflow generation used by this run is no longer available.",
+      "configuration",
+    );
   };
   const workflowsRoot = process.cwd();
   const applicationEvents = new ApplicationEventJournal(
@@ -520,31 +556,25 @@ async function composeApplication(
     store: runs,
     isolateResources: options.isolateResources,
     eventHub: runEvents,
-    execution: (reference) => runtimeForReference(reference).execution,
+    execution: (reference) => runtimeForReference(reference, true).execution,
     workflowRoot: workflowsRoot,
     workflowResolver: async (reference) => {
-      const retained = runtimeForReference(reference);
+      const retained = runtimeForReference(reference, true);
       if (retained.workflow) return retained.workflow;
-      const parsed = parseWorkflowReferenceKey(reference);
-      const source = workspaceSources.find(
-        (candidate) => candidate.id === parsed?.sourceId,
-      );
-      if (!parsed || !source)
-        throw new FaimulusError(
-          "WORKFLOW_SOURCE_UNAVAILABLE",
-          "The workflow source used by this run is no longer available.",
-          "configuration",
-        );
-      const workflowRoot = path.join(source.path, "workflows");
-      const flowPath = path.resolve(
-        workflowRoot,
-        parsed.sourceRelativeFlowPath,
-      );
-      retained.workflow = {
+      const { flowPath, workflowRoot } = retained.fallbackPath!;
+      return (retained.workflow = {
         flowPath,
         workflow: await loadWorkflow(flowPath, { rootDir: workflowRoot }),
+      });
+    },
+    retainWorkflow: (reference) => {
+      const retained = runtimeForReference(reference);
+      retained.pendingEnqueues++;
+      retained.enqueueRevision++;
+      return () => {
+        retained.pendingEnqueues--;
+        scheduleRetirement();
       };
-      return retained.workflow;
     },
     log: logger,
     concurrency,
@@ -680,19 +710,128 @@ async function composeApplication(
   backgroundServices.push(asyncRuns);
   if (channelRuntime) backgroundServices.push(channelRuntime);
   backgroundServices.push(scheduler);
-  const resources: ApplicationResource[] = [() => driverCache.close()];
-  function ownRegistries({
+  function ownedRegistries({
     aiModels,
     memories,
     toolsets,
   }: typeof initialRegistries) {
-    if (!options.aiModelRegistryStore) resources.push(() => aiModels.close());
-    if (!options.memoryRegistryStore) resources.push(() => memories.close());
-    if (!options.toolsetRegistryStore) resources.push(() => toolsets.close());
+    return [
+      ...(!options.aiModelRegistryStore ? [aiModels] : []),
+      ...(!options.memoryRegistryStore ? [memories] : []),
+      ...(!options.toolsetRegistryStore ? [toolsets] : []),
+    ];
   }
-  ownRegistries(initialRegistries);
+
+  let retirement: Promise<void> | undefined;
+  let retirementRequested = false;
+  let stoppingRetirement = false;
+  async function retireUnusedSnapshots() {
+    for (const snapshot of retiredSnapshots) {
+      const { execution } = snapshot;
+      const { active, revision } = execution.activity;
+      if (active) continue;
+      const references = [...snapshot.references];
+      const retained = references.map((reference) =>
+        workflowsByReference.get(reference)!,
+      );
+      if (retained.some(({ pendingEnqueues }) => pendingEnqueues)) continue;
+      const enqueueRevisions = retained.map(
+        ({ enqueueRevision }) => enqueueRevision,
+      );
+      const activeRuns = await Promise.all(
+        references.map((reference) =>
+          runs.findActiveByWorkflowReference(reference),
+        ),
+      );
+      if (activeRuns.some((items) => items.length)) continue;
+
+      for (const [id, pinned] of continuationExecutions)
+        if (pinned === execution && !(await checkpointStore.getWorkflow(id))) {
+          if (continuationExecutions.get(id) === execution)
+            continuationExecutions.delete(id);
+        }
+      if ([...continuationExecutions.values()].includes(execution)) continue;
+      // An enqueue can become durable while the store query is in flight.
+      if (
+        execution.activity.revision !== revision ||
+        retained.some(
+          (entry, index) => entry.enqueueRevision !== enqueueRevisions[index],
+        )
+      )
+        continue;
+
+      retiredSnapshots.delete(snapshot);
+      for (const reference of references)
+        workflowsByReference.delete(reference);
+      const stillUsed = new Set(
+        [reloadCoordinator.snapshot, ...retiredSnapshots].flatMap(
+          ownedRegistries,
+        ),
+      );
+      for (const registry of ownedRegistries(snapshot)) {
+        if (stillUsed.has(registry)) continue;
+        try {
+          await registry.close();
+        } catch (error) {
+          logger.error(
+            { err: error },
+            "retired workspace registry failed to close",
+          );
+        }
+      }
+    }
+  }
+
+  function scheduleRetirement(afterReload = false) {
+    if (stoppingRetirement || (!afterReload && !retiredSnapshots.size)) return;
+    retirementRequested = true;
+    retirement ??= Promise.resolve().then(async () => {
+      try {
+        while (retirementRequested && !stoppingRetirement) {
+          retirementRequested = false;
+          await retireUnusedSnapshots();
+          if (!reloadCoordinator.reloading)
+            await driverCache.prune(
+              [reloadCoordinator.snapshot, ...retiredSnapshots].map(
+                ({ drivers }) => drivers,
+              ),
+            );
+        }
+      } catch (error) {
+        logger.error({ err: error }, "workspace generation retirement failed");
+      } finally {
+        retirement = undefined;
+        if (retirementRequested) scheduleRetirement(true);
+      }
+    });
+  }
+
+  asyncRuns.onSettled(() => {
+    scheduleRetirement();
+  });
+  const resources: ApplicationResource[] = [() => driverCache.close()];
   if (defaultStorage) resources.push(() => defaultStorage.close());
   resources.push(() => reloadCoordinator.snapshot.mcpOAuth?.close());
+  resources.push(async () => {
+    stoppingRetirement = true;
+    await retirement;
+    const registries = new Set(
+      [reloadCoordinator.snapshot, ...retiredSnapshots].flatMap(
+        ownedRegistries,
+      ),
+    );
+    retiredSnapshots.clear();
+    workflowsByReference.clear();
+    continuationExecutions.clear();
+    const results = await Promise.allSettled(
+      [...registries].map(async (registry) => registry.close()),
+    );
+    const failures = results.flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : [],
+    );
+    if (failures.length)
+      throw new AggregateError(failures, "Workspace registry shutdown failed");
+  });
   const lifecycle = new ApplicationLifecycle(
     backgroundServices,
     resources,
@@ -705,6 +844,8 @@ async function composeApplication(
   >(
     initialSnapshot,
     async (scope, current) => {
+      // Do not reopen an install or compiled package being removed by retirement.
+      await retirement;
       const { workflows, catalog } = await prepareReloadSection(
         "workflows",
         async () => {
@@ -714,7 +855,7 @@ async function composeApplication(
               strict: true,
             },
           );
-          const runtimeSnapshotId = randomUUID();
+          const runtimeSnapshotId = `${runtimeId}.${randomUUID()}`;
           const workflows = discovered.map((workflow) => ({
             ...workflow,
             runtimeSnapshotId,
@@ -758,12 +899,7 @@ async function composeApplication(
       } catch (cause) {
         throw workspaceReloadError("authorization", cause);
       }
-      if (
-        candidate.aiModels !== current.aiModels ||
-        candidate.memories !== current.memories ||
-        candidate.toolsets !== current.toolsets
-      )
-        ownRegistries(candidate);
+      retiredSnapshots.add(current);
       retainWorkflows(candidate);
       launches.replaceWorkflows(candidate.workflows);
       scheduler.replaceWorkflows(candidate.workflows);
@@ -774,6 +910,7 @@ async function composeApplication(
       }
     },
     (candidate) => {
+      scheduleRetirement();
       try {
         options.onWorkflowsReloaded?.(candidate.workflows);
       } catch (error) {
@@ -802,6 +939,8 @@ async function composeApplication(
       }
     },
   );
+  const reloadWorkflows = (scope?: "workspace") =>
+    reloadCoordinator.reload(scope).finally(() => scheduleRetirement(true));
   const application: FaimulusApplication = {
     workspaceSources,
     runDataDir,
@@ -856,12 +995,11 @@ async function composeApplication(
       configuration,
     },
     workspace: {
-      reload: async () =>
-        (await reloadCoordinator.reload("workspace")).workflows,
+      reload: async () => (await reloadWorkflows("workspace")).workflows,
     },
     workflows: {
       list: () => reloadCoordinator.snapshot.workflows,
-      reload: async () => (await reloadCoordinator.reload()).workflows,
+      reload: async () => (await reloadWorkflows()).workflows,
       get: getWorkflow,
       run: async (id, input) => {
         const workflow = getWorkflow(id);
@@ -896,10 +1034,7 @@ async function composeApplication(
         asyncRuns.resolveInteractionRequest(id, response),
     },
     start: () => lifecycle.start(),
-    close: async () => {
-      await reloadCoordinator.close();
-      await lifecycle.close();
-    },
+    close: () => lifecycle.close(() => reloadCoordinator.close()),
   };
   return application;
 }
@@ -1020,6 +1155,7 @@ async function loadDriversFromSources(
             environment,
           })
       : undefined;
+    if (!configuredDependencyRoot) cache.trackDependencies(dependencyRoot);
     const loaded = await loadWorkspaceDrivers({
       workspaceRoot: source.path,
       runDataDir,

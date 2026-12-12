@@ -21,6 +21,10 @@ export class WorkspaceReloadCoordinator<TSnapshot, TScope = undefined> {
     return this.currentSnapshot;
   }
 
+  get reloading(): boolean {
+    return this.pending !== undefined;
+  }
+
   /** Prepares a complete candidate before exposing it to runtime consumers. */
   reload(scope?: TScope): Promise<TSnapshot> {
     if (this.closed)

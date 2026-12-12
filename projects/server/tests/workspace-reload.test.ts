@@ -6,6 +6,51 @@ import { AiProviderRegistry, MemoryDriverRegistry } from "@faimulus/core";
 import { expect, it } from "vitest";
 import { buildApp } from "./test-app";
 
+it("requires the same isolation administrator credential for both reload endpoints", async () => {
+  const app = await buildApp({
+    runDatabaseFile: ":memory:",
+    configDatabaseFile: ":memory:",
+    isolateResources: true,
+    trustedIdentityHeader: "x-test-user",
+    isolationAdminApiKey: "reload-admin-key",
+    apiKeys: [
+      {
+        principalId: "service:reload-test",
+        envVar: "RESOURCE_SERVICE_KEYS",
+        name: "Test service",
+        token: "reload-service-key",
+      },
+    ],
+  });
+  try {
+    for (const url of ["/api/workflows/reload", "/api/workspace/reload"]) {
+      for (const headers of [
+        {},
+        { authorization: "Bearer application-test-key" },
+        { authorization: "Bearer reload-service-key" },
+        {
+          authorization: "Bearer application-test-key",
+          "x-test-user": "alice",
+        },
+      ]) {
+        const denied = await app.inject({ method: "POST", url, headers });
+        expect(denied.statusCode).toBe(403);
+        expect(denied.json()).toMatchObject({
+          error: { code: "ISOLATION_ADMIN_REQUIRED" },
+        });
+      }
+      const allowed = await app.inject({
+        method: "POST",
+        url,
+        headers: { authorization: "Bearer reload-admin-key" },
+      });
+      expect(allowed.statusCode).toBe(200);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
 it("switches channel drivers through the workspace endpoint and reports failed cutovers", async () => {
   const root = await fs.mkdtemp(
     path.join(os.tmpdir(), "faimulus-channel-api-"),

@@ -85,6 +85,26 @@ export async function prepareWorkspaceDriverDependencies(
   }
 }
 
+/** Removes one managed install and its content-addressed references. */
+export async function removeWorkspaceDriverDependencies(
+  directory: string,
+): Promise<void> {
+  const cacheRoot = path.dirname(directory);
+  const basename = path.basename(directory);
+  if (
+    path.basename(cacheRoot) !== CACHE_DIRECTORY ||
+    !/^install-[a-zA-Z0-9]+$/.test(basename)
+  )
+    throw new Error("Invalid workspace driver dependency install path");
+  for (const entry of await fs.readdir(cacheRoot)) {
+    if (!/^[a-f0-9]{64}\.ref$/.test(entry)) continue;
+    const reference = path.join(cacheRoot, entry);
+    if ((await readCacheReference(reference)) === directory)
+      await fs.rm(reference, { force: true });
+  }
+  await fs.rm(directory, { recursive: true, force: true });
+}
+
 async function readCacheReference(
   referenceFile: string,
 ): Promise<string | undefined> {

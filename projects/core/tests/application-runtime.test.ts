@@ -152,7 +152,7 @@ describe("complete core application runtime", () => {
       value: "queued",
     })) as { workflowReference: string; status: string };
     expect(queued).toMatchObject({
-      workflowReference: "application:echo:echo/flow.yaml",
+      workflowReference: workflowReferenceKey(app.workflows.get("echo")),
       status: "queued",
     });
     expect(app.scheduler).toBeDefined();
@@ -200,6 +200,64 @@ describe("complete core application runtime", () => {
       ]);
       expect(app.launches.get("added").manifest.id).toBe("added");
     } finally {
+      await app.close();
+    }
+  });
+
+  it("retains the selected generation while an enqueue is waiting to become durable", async () => {
+    const root = await workspace();
+    const app = await createFaimulusApplication({
+      workspaceSources: [source(root)],
+      runDatabaseFile: ":memory:",
+      configDatabaseFile: ":memory:",
+    });
+    let markEnqueueStarted!: () => void;
+    let releaseEnqueue!: () => void;
+    const enqueueStarted = new Promise<void>((resolve) => {
+      markEnqueueStarted = resolve;
+    });
+    const enqueueBlocked = new Promise<void>((resolve) => {
+      releaseEnqueue = resolve;
+    });
+    const persist = app.stores.runs.enqueue.bind(app.stores.runs);
+    vi.spyOn(app.stores.runs, "enqueue").mockImplementationOnce(
+      async (values) => {
+        markEnqueueStarted();
+        await enqueueBlocked;
+        return persist(values);
+      },
+    );
+    const enqueued = app.launches.enqueue(
+      "echo",
+      { value: "original" },
+      {
+        requestId: "enqueue-during-reload",
+        interactionRequest: { private: false, broadcasted: false },
+      },
+    );
+    try {
+      await enqueueStarted;
+      const flow = path.join(root, "workflows", "echo", "flow.yaml");
+      const originalFlow = await fs.readFile(flow, "utf8");
+      await fs.writeFile(
+        flow,
+        originalFlow.replace("return value;", "return 'new';"),
+      );
+      await app.workflows.reload();
+      // The next reload waits for the retirement pass from the first one.
+      await app.workflows.reload();
+      releaseEnqueue();
+      const queued = await enqueued;
+      await app.start();
+      await expect
+        .poll(() => app.stores.runs.find(queued.id))
+        .toMatchObject({
+          status: "success",
+          result: { finalEnvelope: { output: "original" } },
+        });
+    } finally {
+      releaseEnqueue();
+      await enqueued.catch(() => undefined);
       await app.close();
     }
   });
@@ -285,6 +343,7 @@ connections:
       ]),
     });
     try {
+      const closeOldMemoryRegistry = vi.spyOn(app.stores.memories, "close");
       const { finalEnvelope: direct } = await app.workflows.run("echo", {});
       if (direct.status !== "suspended")
         throw new Error("Expected direct execution to suspend");
@@ -359,8 +418,19 @@ connections:
       };
       await app.start();
       await expectOriginalResult(queued);
+      expect(closeOldMemoryRegistry).not.toHaveBeenCalled();
       await app.interactions.respond(suspended.continuationId!, "yes");
       await expectOriginalResult(suspended);
+      await vi.waitFor(() =>
+        expect(closeOldMemoryRegistry).toHaveBeenCalledOnce(),
+      );
+      await expect(
+        app.asyncRuns.enqueueValidated({
+          workflowReference: suspended.workflowReference,
+          requestId: "retired-generation",
+          input: {},
+        }),
+      ).rejects.toMatchObject({ code: "WORKFLOW_GENERATION_UNAVAILABLE" });
     } finally {
       await app.close();
     }

@@ -63,6 +63,7 @@ export interface AsyncRunServiceOptions {
   ) =>
     | Pick<DiscoveredWorkflow, "flowPath" | "workflow">
     | Promise<Pick<DiscoveredWorkflow, "flowPath" | "workflow">>;
+  retainWorkflow?: (reference: string) => () => void;
   log: RuntimeLogger;
   concurrency: number;
   callbackAllowedHosts: readonly string[];
@@ -201,12 +202,28 @@ export class AsyncRunService {
 
   /** Persists and queues a run for processing. */
   async enqueue(values: CreateAsyncRun): Promise<AsyncRunRecord> {
-    const callbackUrl = await this.checkedCallback(values.callbackUrl);
-    return this.enqueueValidated({ ...values, callbackUrl });
+    const release = this.options.retainWorkflow?.(values.workflowReference);
+    try {
+      const callbackUrl = await this.checkedCallback(values.callbackUrl);
+      return await this.persistQueuedRun({ ...values, callbackUrl });
+    } finally {
+      release?.();
+    }
   }
 
   /** Persists a prevalidated run and wakes the dispatcher after it is durable. */
   async enqueueValidated(values: CreateAsyncRun): Promise<AsyncRunRecord> {
+    const release = this.options.retainWorkflow?.(values.workflowReference);
+    try {
+      return await this.persistQueuedRun(values);
+    } finally {
+      release?.();
+    }
+  }
+
+  private async persistQueuedRun(
+    values: CreateAsyncRun,
+  ): Promise<AsyncRunRecord> {
     // Persist first so the dispatcher can safely claim the run after it is woken.
     // Scheduled workflows enter the same queue here as runs created by the API.
     const run = await this.options.store.enqueue(this.withOwner(values));
@@ -232,15 +249,20 @@ export class AsyncRunService {
    * starve each other.
    */
   async runInline(values: CreateAsyncRun): Promise<AsyncRunRecord> {
-    const run = await this.options.store.enqueue({
-      ...this.withOwner(values),
-      requestId: `${INLINE_RUN_REQUEST_PREFIX}${values.requestId}`,
-      callbackUrl: undefined,
-      debug: false,
-      startRunning: true,
-    });
-    await this.dispatcher.executeInline(run);
-    return (await this.options.store.find(run.id)) ?? run;
+    const release = this.options.retainWorkflow?.(values.workflowReference);
+    try {
+      const run = await this.options.store.enqueue({
+        ...this.withOwner(values),
+        requestId: `${INLINE_RUN_REQUEST_PREFIX}${values.requestId}`,
+        callbackUrl: undefined,
+        debug: false,
+        startRunning: true,
+      });
+      await this.dispatcher.executeInline(run);
+      return (await this.options.store.find(run.id)) ?? run;
+    } finally {
+      release?.();
+    }
   }
 
   private withOwner(values: CreateAsyncRun): CreateAsyncRun {

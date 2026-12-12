@@ -259,8 +259,7 @@ export async function buildApp(
     if (
       route?.startsWith("/api/authorization/") ||
       (route?.startsWith("/api/channels/host/") &&
-        route !== "/api/channels/host/callbacks") ||
-      route === "/api/workflows/reload"
+        route !== "/api/channels/host/callbacks")
     )
       access.requireAdmin(
         request.headers,
@@ -404,8 +403,9 @@ export async function buildApp(
     application: sharedApplication,
     authorizationStore,
     trustedIdentityHeader: config.trustedIdentityHeader,
+    access,
   });
-  registerWorkspaceRoutes(app, sharedApplication);
+  registerWorkspaceRoutes(app, sharedApplication, access);
   return app;
 }
 

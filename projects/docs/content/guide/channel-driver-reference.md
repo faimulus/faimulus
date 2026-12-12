@@ -6,7 +6,7 @@ The server loads trusted driver packages at startup and runs all enabled
 channel instances in one process. A driver defines one channel type, such as
 `whatsapp`; an instance is one configured account or endpoint of that type.
 To add or change a channel driver without restarting the server, call
-`POST /api/workspace/reload` with the application API key. The host checks
+[`POST /api/workspace/reload`](../reference/http-api.md#workspace-reload) with the appropriate reload credential. The host checks
 existing instance configuration against the replacement schema and restarts
 only affected enabled instances. Removing a driver requires deleting all of
 its configured instances, including disabled ones. A failed cutover rolls

@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createFaimulusApplication } from "../src/application";
 
 it("replaces provider and memory drivers without replacing channels or invalidating old dependencies", async () => {
@@ -115,6 +115,17 @@ connections:
       environment: { npm_config_offline: "true" },
     });
     try {
+      const runtimeDirectory = (await fs.readdir(runDataDir)).find((name) =>
+        name.startsWith(".workspace-driver-runtime-"),
+      )!;
+      const dependencyCache = path.join(
+        runDataDir,
+        runtimeDirectory,
+        ".workspace-driver-dependencies",
+      );
+      const originalInstall = (await fs.readdir(dependencyCache)).find((name) =>
+        name.startsWith("install-"),
+      )!;
       const { finalEnvelope: pending } = await app.workflows.run("read", {});
       if (pending.status !== "suspended")
         throw new Error("Expected an interaction");
@@ -189,6 +200,20 @@ connections:
       expect(app.aiProviders.values().map(({ type }) => type)).toEqual([
         "added",
       ]);
+      // The unchanged channel still shares the original install. Once it
+      // is removed, only the new dependency generation should survive.
+      await fs.rename(
+        path.join(drivers, "channel", "frozen"),
+        path.join(root, "removed-channel"),
+      );
+      await app.workspace.reload();
+      await vi.waitFor(async () => {
+        const installs = (await fs.readdir(dependencyCache)).filter((name) =>
+          name.startsWith("install-"),
+        );
+        expect(installs).toHaveLength(1);
+        expect(installs).not.toContain(originalInstall);
+      });
     } finally {
       await app.close();
     }

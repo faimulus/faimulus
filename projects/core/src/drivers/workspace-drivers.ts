@@ -21,6 +21,7 @@ import { build, type Plugin } from "esbuild";
 import ts from "typescript";
 import { parse as parseYaml } from "yaml";
 import type { WorkspaceOrigin } from "../workspace/sources";
+import { removeWorkspaceDriverDependencies } from "./workspace-driver-dependencies";
 
 const MANIFEST = "manifest.yaml";
 const KINDS = ["memory", "provider", "channel"] as const;
@@ -74,7 +75,7 @@ type LoadedDriver =
   | { kind: "memory"; definition: LoadedWorkspaceDrivers["memories"][number] }
   | { kind: "channel"; definition: LoadedWorkspaceDrivers["channels"][number] };
 
-/** Owns files pinned by this application's driver generations until shutdown. */
+/** Owns the compiled driver generations and their dependency installs. */
 export class WorkspaceDriverCache {
   readonly packages = new Map<
     string,
@@ -84,6 +85,11 @@ export class WorkspaceDriverCache {
       driver: LoadedDriver;
     }
   >();
+  private readonly outputs = new Map<
+    string,
+    { dependencyRoot?: string; drivers: Set<LoadedDriver["definition"]> }
+  >();
+  private readonly dependencies = new Set<string>();
   private directory?: Promise<string>;
 
   constructor(private readonly runDataDir: string) {}
@@ -100,11 +106,51 @@ export class WorkspaceDriverCache {
       }));
   }
 
+  trackDependencies(directory: string | undefined): void {
+    if (directory) this.dependencies.add(directory);
+  }
+
+  trackOutput(directory: string, dependencyRoot: string | undefined): void {
+    this.outputs.set(directory, { dependencyRoot, drivers: new Set() });
+  }
+
+  trackDriver(directory: string, driver: LoadedDriver["definition"]): void {
+    this.outputs.get(directory)!.drivers.add(driver);
+  }
+
+  /** Called between reloads, after all users of the removed snapshots finish. */
+  async prune(snapshots: readonly LoadedWorkspaceDrivers[]): Promise<void> {
+    const active = new Set(
+      snapshots.flatMap(({ providers, memories, channels }) => [
+        ...providers,
+        ...memories,
+        ...channels,
+      ]),
+    );
+    for (const [key, { driver }] of this.packages)
+      if (!active.has(driver.definition)) this.packages.delete(key);
+    for (const [directory, { drivers }] of this.outputs) {
+      if ([...drivers].some((driver) => active.has(driver))) continue;
+      await fs.rm(directory, { recursive: true, force: true });
+      this.outputs.delete(directory);
+    }
+    const usedDependencies = new Set(
+      [...this.outputs.values()].map(({ dependencyRoot }) => dependencyRoot),
+    );
+    for (const directory of this.dependencies) {
+      if (usedDependencies.has(directory)) continue;
+      await removeWorkspaceDriverDependencies(directory);
+      this.dependencies.delete(directory);
+    }
+  }
+
   async close(): Promise<void> {
     if (!this.directory) return;
     const root = await this.directory.catch(() => undefined);
     if (root) await fs.rm(root, { recursive: true, force: true });
     this.packages.clear();
+    this.outputs.clear();
+    this.dependencies.clear();
   }
 }
 
@@ -217,6 +263,7 @@ export async function loadWorkspaceDrivers(
           : undefined;
         stage = "load";
         driver = await loadDriver(outputFile, driverPackage, options.origin);
+        options.cache?.trackDriver(outputRoot, driver.definition);
         if (fingerprint !== undefined)
           options.cache!.packages.set(cacheKey, {
             fingerprint,
@@ -257,6 +304,7 @@ async function createOutputRoot(
   );
   await fs.mkdir(parent, { recursive: true });
   const outputRoot = await fs.mkdtemp(path.join(parent, "generation-"));
+  options.cache?.trackOutput(outputRoot, options.dependencyRoot);
   await linkDependencyTree(outputRoot, options.dependencyRoot);
   return outputRoot;
 }

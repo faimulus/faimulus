@@ -15,6 +15,7 @@ interface FakeServerOptions {
   requireBearer?: string;
   inputSchema?: unknown;
   leaveNotificationBodyOpen?: boolean;
+  notificationDelayMs?: number;
 }
 
 async function startFakeHttpMcpServer(options: FakeServerOptions = {}) {
@@ -52,6 +53,10 @@ async function startFakeHttpMcpServer(options: FakeServerOptions = {}) {
     calls.push({ method: payload.method, headers: request.headers });
 
     if (payload.method === "notifications/initialized") {
+      if (options.notificationDelayMs !== undefined)
+        await new Promise((resolve) =>
+          setTimeout(resolve, options.notificationDelayMs),
+        );
       if (options.leaveNotificationBodyOpen) {
         response.once("close", resolveNotificationClosed);
         response.writeHead(202).flushHeaders();
@@ -394,11 +399,15 @@ describe("createToolsetCatalogFromHttpMcp", () => {
   });
 
   it("times out slow MCP requests", async () => {
-    const server = await startFakeHttpMcpServer({ mode: "slow" });
+    const server = await startFakeHttpMcpServer({
+      mode: "slow",
+      notificationDelayMs: 100,
+    });
     const setup = await createToolsetCatalogFromHttpMcp([
       {
         name: "filesystem",
         url: server.url,
+        startupTimeoutMs: 5_000,
         requestTimeoutMs: 50,
       },
     ]);

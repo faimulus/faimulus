@@ -78,6 +78,7 @@ function splitOptions(options: TestBuildAppOptions) {
     logStream,
     channelSecret,
     trustedIdentityHeader,
+    isolationAdminApiKey,
     workflowRoot: _workflowRoot,
     workspaceRoot,
     ...runtime
@@ -94,6 +95,7 @@ function splitOptions(options: TestBuildAppOptions) {
       logStream,
       channelSecret,
       trustedIdentityHeader,
+      isolationAdminApiKey,
     },
   };
 }

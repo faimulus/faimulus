@@ -45,7 +45,7 @@ Workspace discovery runs at startup. The default `strict` mode requires all conf
 
 After startup, `application.workflows.reload()` and [`POST /api/workflows/reload`](../reference/http-api.md#manual-workflow-authorization) rediscover just workflows. `application.workspace.reload()` and [`POST /api/workspace/reload`](../reference/http-api.md#workspace-reload) also reload registry configuration and provider, memory, and channel drivers. Reload is strict even after a degraded startup: a failed candidate leaves the active workspace unchanged. Changed channel drivers are switched before publication; on failure the host attempts to restore their original instances.
 
-Queued, running, and suspended runs keep their selected workflow and runtime dependencies for the lifetime of the process. Full reload updates memory definitions without migrating their data. Changes to `WORKSPACE_SOURCES` or to the process environment require a restart.
+Queued, running, paused, and suspended runs keep their selected workflow and runtime dependencies across reloads. A retired generation is released after its last unfinished run or direct continuation is gone. After a process restart, in-memory generations are not restored: recorded runs recover using their original workflow source and the restarted runtime. Full reload updates memory definitions without migrating their data. Changes to `WORKSPACE_SOURCES` or to the process environment require a restart.
 
 `WORKSPACE_SOURCES` is a non-empty JSON array. Relative source paths resolve from the server's current working directory. For example, an application can override selected definitions from a read-only base workspace:
 
@@ -157,7 +157,7 @@ toolsets:
 
 For a deployment-wide token, use a separate record with `provider.authToken: ${ZAPIER_MCP_TOKEN}` and provide `ZAPIER_MCP_TOKEN` in the server's secret environment. A per-user bearer toolset does not fall back to a shared token when the user is disconnected. Use a separate record for each auth scope.
 
-`startupTimeoutMs` and `requestTimeoutMs` are positive integer millisecond values capped at 300000. `allowedTools` is an optional list of names to retain from dynamic discovery. MCP request failures distinguish authentication, transport, timeout, protocol, and tool execution errors. Faimulus does not retry tool calls automatically.
+`startupTimeoutMs` and `requestTimeoutMs` are positive integer millisecond values capped at 300000. For HTTP MCP, the startup limit applies to each step of the initialization handshake, and the request limit applies to subsequent calls. `allowedTools` is an optional list of names to retain from dynamic discovery. MCP request failures distinguish authentication, transport, timeout, protocol, and tool execution errors. Faimulus does not retry tool calls automatically.
 
 OAuth toolsets require MCP_OAUTH_ENCRYPTION_KEY (a base64-encoded 32-byte key) and a redirect URI. Dynamic-registration providers use MCP_OAUTH_REDIRECT_URI by default. Static OAuth providers can configure a toolset-specific redirectUri, pre-registered clientId and clientSecret, authorization and token endpoint overrides, requested scopes, and extra authorizationParameters.
 
