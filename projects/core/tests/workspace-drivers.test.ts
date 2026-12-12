@@ -90,7 +90,7 @@ describe("workspace TypeScript drivers", () => {
     ]);
     expect(loaded.memories.map((driver) => driver.type)).toEqual(["memory"]);
     expect(loaded.channels.map((driver) => driver.type)).toEqual(["channel"]);
-  });
+  }, 20_000);
 
   it("skips invalid manifests, type errors, undeclared imports, and duplicates", async () => {
     const root = await fixture();

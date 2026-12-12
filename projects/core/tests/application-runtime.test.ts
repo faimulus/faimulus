@@ -112,6 +112,7 @@ describe("complete core application runtime", () => {
       workspaceSources: [source(root)],
       runStore: runs,
       checkpointStore: checkpoints,
+      runDatabaseFile: ":memory:",
       configDatabaseFile: ":memory:",
     });
 
