@@ -33,6 +33,7 @@ Values below are environment variables unless noted. Empty optional secrets disa
 | `CHANNEL_DATA_FILE`                | `RUN_DATA_DIR/channels.sqlite` | Channel instances, encrypted credentials, permission sets, attachments, and selections                                                  |
 | `CHANNEL_DATA_DIR`                 | `RUN_DATA_DIR/channels`        | Per-instance channel driver data                                                                                                        |
 | `CHANNEL_INTEGRATIONS`             | `[]`                           | JSON array of fixed `{ id, secret, callbackUrl }` integration definitions                                                               |
+| `WHATSAPP_PERSONAL_MCP_PROFILES`   | `{}`                           | JSON map of hosted WhatsApp instance IDs to exact [personal MCP tool names](./channels#personal-mcp-tools-in-whatsapp)                  |
 | `WORKSPACE_DRIVER_DEPENDENCY_ROOT` | automatic cache                | Explicit preinstalled dependency tree; bypasses automatic locked dependency installation                                                |
 
 `NODE_ENV=test` selects in-memory databases, silent logging, and a test API key in server test paths. Workflow HTTP secret names and `${NAME}` references in workspace configuration resolve from the server environment. These names are application-defined rather than dedicated server settings. The stock workspace does not require any workflow or AI-provider secrets because its provider and model registries are empty.

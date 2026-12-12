@@ -185,12 +185,13 @@ export class McpOAuthService {
     principalId: string,
     context: OAuthDiagnosticContext = {},
   ): Promise<string | undefined> {
-    const tokens = this.credentials.tokens(toolsetName, principalId);
-    if (!tokens) return undefined;
+    const connection = this.credentials.connection(toolsetName, principalId);
+    if (!connection) return undefined;
+    const { tokens, revision } = connection;
     if (!tokens.expiresAt || tokens.expiresAt > Date.now() + 60_000)
       return tokens.accessToken;
     if (!tokens.refreshToken) {
-      this.disconnect(toolsetName, principalId);
+      this.credentials.disconnect(toolsetName, principalId, revision);
       return undefined;
     }
     const key = `${toolsetName}\0${principalId}`;
@@ -200,6 +201,7 @@ export class McpOAuthService {
       toolsetName,
       principalId,
       tokens,
+      revision,
       context,
     ).finally(() => {
       this.pendingRefreshes.delete(key);
@@ -210,6 +212,22 @@ export class McpOAuthService {
 
   disconnect(toolsetName: string, principalId: string): void {
     this.credentials.disconnect(toolsetName, principalId);
+  }
+
+  /** Checks that an asynchronously obtained token still belongs to the current connection. */
+  isCurrentAccessToken(
+    toolsetName: string,
+    principalId: string,
+    token: string,
+  ): boolean {
+    const current = this.credentials.connection(
+      toolsetName,
+      principalId,
+    )?.tokens;
+    return (
+      current?.accessToken === token &&
+      (!current.expiresAt || current.expiresAt > Date.now())
+    );
   }
 
   saveBearerToken(
@@ -243,10 +261,10 @@ export class McpOAuthService {
     toolsetName: string,
     principalId: string,
     tokens: OAuthTokens,
+    previousPayload: string,
     context: OAuthDiagnosticContext,
   ): Promise<string | undefined> {
     if (!tokens.refreshToken) {
-      this.disconnect(toolsetName, principalId);
       return undefined;
     }
     try {
@@ -266,8 +284,14 @@ export class McpOAuthService {
       tokens.accessToken = refreshed.access_token;
       tokens.refreshToken = refreshed.refresh_token ?? tokens.refreshToken;
       tokens.expiresAt = tokenExpiry(refreshed.expires_in);
-      this.credentials.saveTokens(toolsetName, principalId, tokens);
-      return tokens.accessToken;
+      return this.credentials.replaceTokens(
+        toolsetName,
+        principalId,
+        tokens,
+        previousPayload,
+      )
+        ? tokens.accessToken
+        : undefined;
     } catch (error) {
       this.logger.warn(
         {
@@ -281,7 +305,7 @@ export class McpOAuthService {
         },
         "OAuth token refresh failed; disconnecting connection",
       );
-      this.disconnect(toolsetName, principalId);
+      this.credentials.disconnect(toolsetName, principalId, previousPayload);
       return undefined;
     }
   }

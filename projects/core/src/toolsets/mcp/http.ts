@@ -65,6 +65,7 @@ class HttpMcpClient {
   constructor(
     private readonly definition: HttpMcpToolsetDefinition,
     private readonly logger: RuntimeLogger = silentRuntimeLogger,
+    private readonly accessToken?: () => Promise<string>,
   ) {}
 
   async start(): Promise<void> {
@@ -280,6 +281,8 @@ class HttpMcpClient {
     signal?.addEventListener("abort", abortFromCaller, { once: true });
 
     try {
+      const token = await this.accessToken?.();
+      if (signal?.aborted) throw cancelledRunError();
       const response = await fetch(this.definition.url, {
         method: "POST",
         headers: {
@@ -290,7 +293,9 @@ class HttpMcpClient {
             ? { "MCP-Protocol-Version": this.protocolVersion }
             : {}),
           ...(this.definition.headers ?? {}),
+          ...(token ? { Authorization: "Bearer " + token } : {}),
         },
+        ...(token ? { redirect: "error" as const } : {}),
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
@@ -346,20 +351,24 @@ class HttpMcpClient {
             message.id === payload.id &&
             ("result" in message || "error" in message),
         );
-        if (matchingResponse) return matchingResponse;
+        if (matchingResponse)
+          return token
+            ? redactToken(matchingResponse, token)
+            : matchingResponse;
         throw new Error(
           `MCP SSE response for method '${method}' did not contain a response for request ${payload.id}`,
         );
       }
 
       try {
-        return JSON.parse(bodyText) as unknown;
+        const parsed: unknown = JSON.parse(bodyText);
+        return token ? redactToken(parsed, token) : parsed;
       } catch (error) {
         throw new FaimulusError(
           "MCP_RESPONSE_INVALID",
           `MCP response for method '${method}' contained invalid JSON.`,
           "dependency",
-          { cause: error, details: { method } },
+          { cause: token ? undefined : error, details: { method } },
         );
       }
     } catch (error) {
@@ -383,13 +392,72 @@ class HttpMcpClient {
         "MCP_TRANSPORT_ERROR",
         `Network request to the MCP server failed during '${method}'.`,
         "dependency",
-        { cause: error, details: { method } },
+        { cause: this.accessToken ? undefined : error, details: { method } },
       );
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", abortFromCaller);
     }
   }
+}
+
+function redactToken(value: unknown, token: string): unknown {
+  const redact = (text: string) =>
+    token.length >= 8 || text === token
+      ? text.replaceAll(token, "[redacted]")
+      : text.replaceAll(`Bearer ${token}`, "Bearer [redacted]");
+  if (typeof value === "string") return redact(value);
+  if (Array.isArray(value))
+    return value.map((item) => redactToken(item, token));
+  if (isRecord(value))
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [
+        redact(key),
+        redactToken(item, token),
+      ]),
+    );
+  return value;
+}
+
+/** Each operation owns its MCP session and authorizes every outgoing request. */
+export function createLocalCredentialedMcpToolset(
+  definition: HttpMcpToolsetDefinition,
+  authorize: (name?: string) => Promise<string>,
+  visible: (name?: string) => boolean,
+  logger?: RuntimeLogger,
+): Toolset {
+  async function withClient<T>(
+    name: string | undefined,
+    operation: (client: HttpMcpClient) => Promise<T>,
+  ): Promise<T> {
+    const client = new HttpMcpClient(definition, logger, () => authorize(name));
+    try {
+      await client.start();
+      return await operation(client);
+    } finally {
+      await client.close();
+    }
+  }
+  return {
+    async listTools() {
+      if (!visible()) return [];
+      try {
+        return await withClient(undefined, async (client) =>
+          (await client.listTools()).filter(({ name }) => visible(name)),
+        );
+      } catch (error) {
+        if (
+          error instanceof FaimulusError &&
+          error.code === "MCP_PERSONAL_ACCESS_UNAVAILABLE"
+        )
+          return [];
+        throw error;
+      }
+    },
+    callTool(request) {
+      return withClient(request.name, (client) => client.callTool(request));
+    },
+  };
 }
 
 function cancelledRunError(): Error {

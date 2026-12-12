@@ -59,6 +59,43 @@ describe("MCP OAuth diagnostics", () => {
     for (const service of services.splice(0)) service.close();
   });
 
+  it("does not restore a connection disconnected during refresh", async () => {
+    let resolveRefresh!: (response: Response) => void;
+    const refresh = new Promise<Response>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({
+          access_token: "expired-token",
+          refresh_token: "refresh-token",
+          expires_in: 0,
+        }),
+      )
+      .mockReturnValueOnce(refresh);
+    const service = new McpOAuthService(
+      ":memory:",
+      encryptionKey,
+      redirectUri,
+      fetcher,
+    );
+    services.push(service);
+    await service.complete(await beginConnection(service), authorizationCode);
+
+    const lookup = service.accessToken("google-workspace", "principal-1");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    service.disconnect("google-workspace", "principal-1");
+    resolveRefresh(
+      Response.json({ access_token: "late-token", expires_in: 3600 }),
+    );
+
+    await expect(lookup).resolves.toBeUndefined();
+    expect(service.status("google-workspace", "principal-1")).toEqual({
+      connected: false,
+    });
+  });
+
   it("logs safe provider details for a token exchange failure", async () => {
     const { logger, entries } = captureLogger();
     let authorizationState = "";

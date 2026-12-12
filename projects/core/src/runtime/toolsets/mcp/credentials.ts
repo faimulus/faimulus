@@ -139,7 +139,7 @@ export class McpCredentialStore {
       : { connected: false };
   }
 
-  tokens(toolsetName: string, principalId: string): OAuthTokens | undefined {
+  connection(toolsetName: string, principalId: string) {
     requirePrincipal(principalId);
     const row = this.db
       .prepare(
@@ -150,16 +150,26 @@ export class McpCredentialStore {
       { encrypted_payload: string } | undefined;
     if (!row) return undefined;
     const aad = `connection:${toolsetName}:${principalId}`;
-    return JSON.parse(this.decrypt(aad, row.encrypted_payload)) as OAuthTokens;
+    return {
+      tokens: JSON.parse(
+        this.decrypt(aad, row.encrypted_payload),
+      ) as OAuthTokens,
+      revision: row.encrypted_payload,
+    };
   }
 
-  disconnect(toolsetName: string, principalId: string): void {
+  disconnect(
+    toolsetName: string,
+    principalId: string,
+    revision?: string,
+  ): void {
     requirePrincipal(principalId);
     this.db
       .prepare(
-        "DELETE FROM mcp_oauth_connections WHERE toolset_name = ? AND principal_id = ?",
+        `DELETE FROM mcp_oauth_connections WHERE toolset_name = ? AND principal_id = ?
+         AND (? IS NULL OR encrypted_payload = ?)`,
       )
-      .run(toolsetName, principalId);
+      .run(toolsetName, principalId, revision ?? null, revision ?? null);
   }
 
   registration(toolsetName: string): OAuthRegistration | undefined {
@@ -286,6 +296,34 @@ export class McpCredentialStore {
         tokens.expiresAt ?? null,
         new Date().toISOString(),
       );
+  }
+
+  /** Refresh must not resurrect a revoked connection or overwrite a reconnect. */
+  replaceTokens(
+    toolsetName: string,
+    principalId: string,
+    tokens: OAuthTokens,
+    revision: string,
+  ): boolean {
+    const encrypted = this.encrypt(
+      `connection:${toolsetName}:${principalId}`,
+      JSON.stringify(tokens),
+    );
+    return Boolean(
+      this.db
+        .prepare(
+          `UPDATE mcp_oauth_connections SET encrypted_payload = ?, expires_at = ?, updated_at = ?
+       WHERE toolset_name = ? AND principal_id = ? AND encrypted_payload = ?`,
+        )
+        .run(
+          encrypted,
+          tokens.expiresAt ?? null,
+          new Date().toISOString(),
+          toolsetName,
+          principalId,
+          revision,
+        ).changes,
+    );
   }
 
   private encrypt(aad: string, value: string): string {

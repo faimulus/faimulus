@@ -40,6 +40,11 @@ import {
 import type { DiscoveredWorkflow } from "../../workflow/manifest";
 import { parseWorkflowReferenceKey } from "../../workflow/path";
 import type { ChannelPermissionProfile } from "../channels/store";
+import {
+  isPersonalMcpTool,
+  personalMcpToolKinds,
+} from "../channels/account-links";
+import { matchesTool } from "../../permissions/evaluator";
 
 export interface RunEventPublisher {
   broadcast(event: RunEvent): void;
@@ -95,11 +100,21 @@ export class AsyncRunService {
     if (
       !instanceId ||
       run.authorization?.trigger !== "channel" ||
-      !run.permissions.some(({ id }) => id.startsWith(prefix))
+      (!run.channelAccountBinding &&
+        !run.permissions.some(({ id }) => id.startsWith(prefix)))
     )
       return undefined;
 
     return (permissions: readonly WorkflowCapability[]) => {
+      const reference =
+        run.channelAccountBinding &&
+        parseWorkflowReferenceKey(run.workflowReference);
+      const selected =
+        reference &&
+        this.options.channelPermissionProfile?.(
+          instanceId,
+          reference.workflowId,
+        )?.permissionIds;
       const current = new Map(
         this.options
           .approvedChannelItems?.(instanceId)
@@ -110,13 +125,37 @@ export class AsyncRunService {
           .filter(({ id }) => !id.startsWith(prefix))
           .map(({ tool }) => tool),
       );
-      return permissions.filter(({ id, tool }) => {
+      return permissions.filter(({ id, tool, required }) => {
+        if (
+          selected &&
+          required === false &&
+          !id.startsWith(prefix) &&
+          !id.startsWith("shared:") &&
+          [...personalMcpToolKinds.keys()].some((name) =>
+            matchesTool(tool, name),
+          ) &&
+          !selected.includes(id)
+        )
+          return false;
         if (!id.startsWith(prefix)) return true;
         if (included.has(tool) || current.get(id) !== tool) return false;
         included.add(tool);
         return true;
       });
     };
+  }
+
+  private channelAccount(
+    run: AsyncRunRecord,
+    filterPermissions: ReturnType<AsyncRunService["channelPermissionFilter"]>,
+  ) {
+    return run.channelAccountBinding && run.channelInstanceId
+      ? {
+          instanceId: run.channelInstanceId,
+          binding: run.channelAccountBinding,
+          filterPermissions,
+        }
+      : undefined;
   }
 
   private channelConsentCheck(run: AsyncRunRecord) {
@@ -126,6 +165,7 @@ export class AsyncRunService {
     if (!snapshot?.length || !instanceId || !reference) return undefined;
     const allowedAtLaunch = new Set(snapshot);
     return (tool: string, capability: WorkflowCapability): boolean => {
+      if (run.channelAccountBinding && isPersonalMcpTool(tool)) return false;
       if (!allowedAtLaunch.has(tool)) return false;
       const current = this.options.channelPermissionProfile?.(
         instanceId,
@@ -414,7 +454,11 @@ export class AsyncRunService {
   async resolveInteractionRequest(
     id: string,
     response: unknown,
-    channel?: { integrationId: string; channelInstanceId: string },
+    channel?: {
+      integrationId: string;
+      channelInstanceId: string;
+      senderKey?: string;
+    },
     owner?: string,
   ): Promise<AsyncRunRecord> {
     const pending = (
@@ -442,10 +486,12 @@ export class AsyncRunService {
         "Interaction request was not found.",
         "not-found",
       );
+    const binding = pending.run.channelAccountBinding;
     if (
-      channel &&
-      (pending.run.integrationId !== channel.integrationId ||
-        pending.run.channelInstanceId !== channel.channelInstanceId)
+      (channel &&
+        (pending.run.integrationId !== channel.integrationId ||
+          pending.run.channelInstanceId !== channel.channelInstanceId)) ||
+      (binding && binding.senderKey !== channel?.senderKey)
     )
       throw new FaimulusError(
         "INTERACTION_REQUEST_FORBIDDEN",
@@ -481,7 +527,10 @@ export class AsyncRunService {
             requestId: id,
             toolCall: question.toolCall,
             response: normalizedResponse,
-            channel,
+            channel: channel && {
+              integrationId: channel.integrationId,
+              channelInstanceId: channel.channelInstanceId,
+            },
           });
       const gate = claimed.run.debug
         ? new DebugGate(
@@ -527,6 +576,7 @@ export class AsyncRunService {
               filterPermissions?.(claimed.run.permissions) ??
               claimed.run.permissions,
             authorization: claimed.run.authorization,
+            channelAccount: this.channelAccount(claimed.run, filterPermissions),
             signal: controller.signal,
             logger: this.options.log.child({
               asyncRunId: claimed.run.id,
@@ -761,6 +811,7 @@ export class AsyncRunService {
             run.sessionId,
             run.interactionRequest,
             controller.signal,
+            !!run.channelAccountBinding,
           );
           // This is where the queued run, including a scheduled run, starts the workflow.
           return runWorkflow(workflow, run.input, {
@@ -823,6 +874,7 @@ export class AsyncRunService {
         {
           permissions,
           authorization: run.authorization,
+          channelAccount: this.channelAccount(run, filterPermissions),
           signal: controller.signal,
           logger: log,
         },

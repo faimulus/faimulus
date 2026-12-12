@@ -32,6 +32,7 @@ import {
   registerChannelIntegrationRoutes,
 } from "./runtime/channels/routes";
 import { registerHealthRoutes } from "./routes/health";
+import { registerChannelAccountLinkRoutes } from "./runtime/channels/account-link-routes";
 import { registerToolsetRoutes } from "./routes/toolsets";
 import { registerRunRoutes } from "./runtime/runs/routes";
 import { registerWebhookRoutes } from "./communication/webhooks/routes";
@@ -349,6 +350,12 @@ export async function buildApp(
     },
     trustedIdentityHeader: config.trustedIdentityHeader,
   });
+  if (sharedApplication.channelAccountLinks)
+    registerChannelAccountLinkRoutes(
+      app,
+      sharedApplication.channelAccountLinks,
+      access,
+    );
   registerAuthorizationRoutes(app, authorizationStore);
   registerAiModelRoutes(
     app,

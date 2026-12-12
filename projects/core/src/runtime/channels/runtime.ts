@@ -6,6 +6,7 @@ import type {
   ChannelInstance,
   ChannelRunCompletion,
   ChannelInteractionRequest,
+  ChannelMessageIdentity,
   ChannelOutboundReceipt,
   ChannelOutboundRequest,
   ChannelStatus,
@@ -19,6 +20,7 @@ import { ChannelRuntimeError } from "./errors";
 import { ChannelDelivery } from "./delivery";
 export { ChannelRuntimeError } from "./errors";
 import type { RuntimeLogger } from "../logging";
+import type { ChannelAccountLinks } from "./account-links";
 
 /** Host operations available to a channel driver runtime. */
 export interface FaimulusClient {
@@ -28,11 +30,13 @@ export interface FaimulusClient {
   submit(
     channelInstanceId: string,
     request: import("@faimulus/driver-sdk").ChannelMessageSubmission,
+    identity?: ChannelMessageIdentity,
   ): Promise<import("@faimulus/driver-sdk").ChannelSubmittedRun>;
   resolve(
     channelInstanceId: string,
     requestId: string,
     response: JsonValue,
+    identity?: ChannelMessageIdentity,
   ): Promise<import("@faimulus/driver-sdk").ChannelInteractionResolvedRun>;
 }
 
@@ -104,6 +108,7 @@ export class ChannelRuntime {
     private readonly dataDirectory: string,
     private readonly log: RuntimeLogger,
     private readonly leases?: ChannelRuntimeLeaseOptions,
+    private readonly accountLinks?: ChannelAccountLinks,
   ) {
     this.drivers = driverMap(drivers);
     this.delivery = new ChannelDelivery({
@@ -485,12 +490,12 @@ export class ChannelRuntime {
         activation.statuses.set(record.id, status);
       else this.statuses.set(record.id, status);
     };
+    const acceptingMessages = () =>
+      !controller.signal.aborted &&
+      !ingress.paused &&
+      activation?.published !== false;
     const fromDriver = <T>(operation: () => Promise<T>): Promise<T> => {
-      if (
-        controller.signal.aborted ||
-        ingress.paused ||
-        activation?.published === false
-      )
+      if (!acceptingMessages())
         return Promise.reject(
           new ChannelRuntimeError(
             "Channel instance is not accepting messages",
@@ -519,12 +524,28 @@ export class ChannelRuntime {
           activation?.published === false && activation.listWorkflows
             ? activation.listWorkflows()
             : this.faimulus.workflows(),
-        submitMessage: (request) =>
-          fromDriver(() => this.faimulus.submit(record.id, request)),
-        resolveInteractionRequest: (requestId, response) =>
+        submitMessage: (request, identity) =>
           fromDriver(() =>
-            this.faimulus.resolve(record.id, requestId, response),
+            this.faimulus.submit(record.id, request, trustedIdentity(identity)),
           ),
+        resolveInteractionRequest: (requestId, response, identity) =>
+          fromDriver(() =>
+            this.faimulus.resolve(
+              record.id,
+              requestId,
+              response,
+              trustedIdentity(identity),
+            ),
+          ),
+        handleAccountLinkMessage: (text, identity) =>
+          this.accountLinks?.confirm(
+            record.id,
+            text,
+            trustedIdentity(identity),
+          ) ??
+          (/^\/faimy-link(?:\s|$)/i.test(text.trim())
+            ? "rejected"
+            : "not-pairing"),
         publishEvent: async (event) => {
           logger.info("Channel event", {
             event: event.type,
@@ -564,6 +585,12 @@ export class ChannelRuntime {
         error: errorMessage(error),
       });
       if (activation) throw error;
+    }
+
+    function trustedIdentity(identity?: ChannelMessageIdentity) {
+      return record.type === "whatsapp" && acceptingMessages()
+        ? identity
+        : undefined;
     }
   }
 

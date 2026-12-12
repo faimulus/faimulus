@@ -11,6 +11,7 @@ import type {
   ChannelInteractionQuestion,
   ChannelInteractionRequest,
   ChannelMessageSubmission,
+  ChannelMessageIdentity,
   ChannelInteractionResolvedRun,
   ChannelRunCompletion,
   ChannelSubmittedRun,
@@ -25,6 +26,7 @@ import { resolveRunPermissions } from "../../permissions/run-permissions";
 import { matchesTool } from "../../permissions/evaluator";
 import { FaimulusError } from "../../errors";
 import type { ChannelStore } from "./store";
+import type { ChannelAccountLinks } from "./account-links";
 
 /** Data contract describing Faimulus client. */
 export interface FaimulusClient {
@@ -32,11 +34,13 @@ export interface FaimulusClient {
   submit(
     channelInstanceId: string,
     request: ChannelMessageSubmission,
+    identity?: ChannelMessageIdentity,
   ): Promise<ChannelSubmittedRun>;
   resolve(
     channelInstanceId: string,
     requestId: string,
     response: JsonValue,
+    identity?: ChannelMessageIdentity,
   ): Promise<ChannelInteractionResolvedRun>;
 }
 
@@ -54,6 +58,7 @@ export class LocalFaimulusClient implements FaimulusClient {
         toolsetName: string,
         toolName: string,
       ) => Promise<boolean>;
+      accountLinks?: ChannelAccountLinks;
     },
   ) {}
 
@@ -190,10 +195,18 @@ export class LocalFaimulusClient implements FaimulusClient {
   async submit(
     channelInstanceId: string,
     request: ChannelMessageSubmission,
+    identity?: ChannelMessageIdentity,
   ): Promise<ChannelSubmittedRun> {
-    const sourceKey = this.options.isolateResources
+    const senderKey = this.options.accountLinks?.senderKey(
+      channelInstanceId,
+      identity,
+    );
+    const requestId = this.options.isolateResources
       ? JSON.stringify([channelInstanceId, request.messageId])
       : `channel:${channelInstanceId}:${request.messageId}`;
+    const sourceKey = senderKey
+      ? JSON.stringify([requestId, senderKey])
+      : requestId;
     const owner = resourceOwner(this.principal(channelInstanceId));
     const lookupKey = this.options.isolateResources
       ? JSON.stringify([owner, sourceKey])
@@ -207,6 +220,9 @@ export class LocalFaimulusClient implements FaimulusClient {
       return { runId: existing.id, status: existing.status };
 
     const workflow = this.workflow(request.workflowId);
+    const binding = senderKey
+      ? this.options.accountLinks?.binding(channelInstanceId, senderKey)
+      : undefined;
     const declared = workflow.manifest.permissions?.tools ?? [];
     const profile = this.options.channelStore.permissionSelections(
       channelInstanceId,
@@ -241,15 +257,17 @@ export class LocalFaimulusClient implements FaimulusClient {
     const run = await this.options.asyncRuns.enqueueWithValidatedCallback({
       workflowReference: workflowReferenceKey(workflow),
       input: request.input,
-      requestId: sourceKey,
+      requestId,
       sourceKey,
       integrationId: this.options.channelId,
       channelInstanceId,
-      sessionId: channelInstanceId,
+      sessionId: binding ? `whatsapp:${binding.linkId}` : channelInstanceId,
+      channelAccountBinding: binding,
       messageId: request.messageId,
-      interactionRequest:
-        request.interactionRequest ??
-        DEFAULT_CHANNEL_INTERACTION_REQUEST_SETTINGS,
+      interactionRequest: binding
+        ? DEFAULT_CHANNEL_INTERACTION_REQUEST_SETTINGS
+        : (request.interactionRequest ??
+          DEFAULT_CHANNEL_INTERACTION_REQUEST_SETTINGS),
       permissions,
       authorization: {
         ...launchAuthorization({
@@ -279,6 +297,7 @@ export class LocalFaimulusClient implements FaimulusClient {
     channelInstanceId: string,
     requestId: string,
     response: JsonValue,
+    identity?: ChannelMessageIdentity,
   ): Promise<ChannelInteractionResolvedRun> {
     const run = await this.options.asyncRuns.resolveInteractionRequest(
       requestId,
@@ -286,6 +305,10 @@ export class LocalFaimulusClient implements FaimulusClient {
       {
         integrationId: this.options.channelId,
         channelInstanceId,
+        senderKey: this.options.accountLinks?.senderKey(
+          channelInstanceId,
+          identity,
+        ),
       },
       resourceOwner(this.principal(channelInstanceId)),
     );

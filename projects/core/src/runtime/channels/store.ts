@@ -23,6 +23,7 @@ export interface ChannelPermissionProfile {
   sharedPermissions: SharedPermission[];
   allowWithoutConsent: string[];
 }
+import { ChannelAccountLinkStore } from "./account-links";
 
 /** Persisted representation of channel instance. */
 export interface ChannelInstanceRecord {
@@ -36,6 +37,7 @@ export interface ChannelInstanceRecord {
 
 /** Storage operations required by the channel runtime. */
 export interface ChannelStore {
+  readonly accountLinks?: ChannelAccountLinkStore;
   instances(): ChannelInstanceRecord[];
   instance(id: string): ChannelInstanceRecord | undefined;
   createInstance(values: {
@@ -95,6 +97,7 @@ interface InstanceRow {
 
 /** Persists and retrieves SQLite channel data. */
 export class SqliteChannelStore implements ChannelStore {
+  readonly accountLinks: ChannelAccountLinkStore;
   private readonly db;
   private readonly connection: SqliteConnection;
   private readonly key: Buffer;
@@ -106,6 +109,7 @@ export class SqliteChannelStore implements ChannelStore {
     this.db = this.connection.database;
     migrateChannelDatabase(this.db);
     this.sharedPermissions = new SharedPermissionsStore(this.db);
+    this.accountLinks = new ChannelAccountLinkStore(this.db, this.key);
   }
 
   /** Returns channel instances visible to the SQLite channel store. */

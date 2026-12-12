@@ -45,16 +45,28 @@ import type {
 } from "../../workspace/ai/contracts";
 import { workflowHooks } from "./logging";
 import type { RuntimeLogger } from "../logging";
+import type {
+  ChannelAccountBinding,
+  ChannelAccountLinks,
+} from "../channels/account-links";
+import { channelMcpToolset, type ChannelMcpCredentials } from "./channel-mcp";
 
 export interface ExecutionToolsetCatalogContext {
   permissions?: readonly WorkflowCapability[];
   authorization?: LaunchAuthorization;
   signal?: AbortSignal;
   logger?: RuntimeLogger;
+  channelAccount?: {
+    instanceId: string;
+    binding: ChannelAccountBinding;
+    filterPermissions?: (
+      permissions: readonly WorkflowCapability[],
+    ) => readonly WorkflowCapability[];
+  };
 }
 
 type McpCredentialService = Pick<McpOAuthService, "accessToken"> &
-  Partial<Pick<McpOAuthService, "bearerToken">>;
+  Partial<ChannelMcpCredentials>;
 
 async function toHttpDefinitions(
   records: readonly ToolsetRecord[],
@@ -351,11 +363,42 @@ export async function createExecutionToolsetCatalog(
   registryStore: ToolsetRegistryStore,
   context: ExecutionToolsetCatalogContext = {},
   credentials?: McpCredentialService,
+  accountLinks?: ChannelAccountLinks,
 ) {
   const catalog = new ToolsetCatalog(baseCatalog.entries());
   const records = await registryStore.list();
+  const channelAccess =
+    context.channelAccount &&
+    context.authorization?.trigger === "channel" &&
+    context.authorization.principal?.type === "channel";
+  const regularRecords = records.filter((record) => {
+    if (
+      !channelAccess ||
+      !record.enabled ||
+      !record.provider.auth ||
+      !accountLinks ||
+      !credentials?.bearerToken ||
+      !credentials.isCurrentAccessToken
+    )
+      return true;
+    const toolset = channelMcpToolset(
+      record,
+      registryStore,
+      context,
+      accountLinks,
+      {
+        accessToken: credentials.accessToken.bind(credentials),
+        bearerToken: credentials.bearerToken.bind(credentials),
+        isCurrentAccessToken:
+          credentials.isCurrentAccessToken.bind(credentials),
+      },
+    );
+    if (!toolset) return true;
+    catalog.register(record.name, toolset);
+    return false;
+  });
   const { definitions, unavailable } = await toHttpDefinitions(
-    records,
+    regularRecords,
     context,
     credentials,
   );
@@ -404,6 +447,7 @@ export interface WorkflowExecutionServiceOptions {
   baseToolsetCatalog: ToolsetCatalog;
   toolsetRegistryStore: ToolsetRegistryStore;
   mcpOAuth?: McpCredentialService;
+  channelAccountLinks?: ChannelAccountLinks;
   workflowCatalog: WorkflowCatalog;
   workflowCheckpointStore: WorkflowCheckpointStore;
   memoryCatalog?: MemoryCatalog;
@@ -517,6 +561,7 @@ export class WorkflowExecutionService {
     sessionId?: string,
     interactionRequest?: InteractionRequestSettings,
     signal?: AbortSignal,
+    localOnly = false,
   ) {
     return {
       modelCatalog,
@@ -531,8 +576,11 @@ export class WorkflowExecutionService {
       secretResolver: this.dependencies.secretResolver,
       httpPolicy: this.dependencies.httpPolicy,
       httpTransport: this.dependencies.httpTransport,
-      externalExecutionBroker: this.dependencies.externalExecutionBroker,
+      externalExecutionBroker: localOnly
+        ? undefined
+        : this.dependencies.externalExecutionBroker,
       remoteConfiguration:
+        !localOnly &&
         this.dependencies.remoteExecutionEnabled &&
         !authorization?.requireGrants
           ? await this.remoteConfiguration(
@@ -609,6 +657,7 @@ export class WorkflowExecutionService {
       this.dependencies.toolsetRegistryStore,
       context,
       this.dependencies.mcpOAuth,
+      this.dependencies.channelAccountLinks,
     );
     try {
       const { modelCatalog, remoteModels } = await this.resolveModelCatalog();

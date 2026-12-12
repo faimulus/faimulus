@@ -134,6 +134,49 @@ The `ChannelDriverContext` is scoped to one instance:
 - `publishStatus()` and `publishEvent()` expose JSON-only state to the server.
 - `signal` is aborted when the instance is being stopped.
 
+### Private WhatsApp account linking
+
+Only a trusted, in-process driver with type `whatsapp` can attach a verified
+private sender to an account-linked run. Drivers that omit identity metadata
+keep their existing channel-only access. The HTTP integration routes are not
+an alternative ingress for this metadata.
+
+For each real incoming provider event:
+
+1. Verify the event came from the instance's authenticated WhatsApp
+   connection. Reject outbound/self messages and stale/replayed provider
+   events. Derive `{ senderId, conversationType }` from provider metadata.
+   `senderId` is a stable canonical WhatsApp sender identifier (at most
+   256 characters), not a mutable display name, quoted-message author, phone
+   number extracted from text, or a group address. Normalize equivalent
+   provider IDs consistently; do not guess aliases. Use `"private"` only for
+   a verified one-to-one conversation, `"group"` for groups, and omit
+   identity entirely if sender or conversation type cannot be verified.
+2. Before evaluating text, processing interaction replies or selecting a
+   workflow, call `context.handleAccountLinkMessage?.(text, identity)` with
+   the raw message text. For `"linked"` or `"rejected"`, stop processing
+   and never send the message or code to a workflow, publish it as an event
+   or log it. The driver can acknowledge the result without repeating the
+   code or identifying the Faimy account. If the host lacks the handler,
+   consume the reserved `/faimy-link` command as unsupported. Never
+   acknowledge a pairing in a group.
+3. Use `context.submitMessage({ messageId, workflowId, input }, identity)`.
+   Keep identity separate from workflow input. Correlate each stable
+   provider message ID with its verified reply destination; linked results
+   and questions must go back only to the same private conversation. Never
+   forward them to a group or to another sender.
+4. On an interaction reply, derive identity again from that reply's provider
+   event. Correlate the reply with the stored question for the same private
+   chat, then call
+   `context.resolveInteractionRequest(requestId, response, identity)`.
+   The host rejects a wrong/unverified sender or group without consuming the
+   interaction. Do not reuse identity from the original question for a reply.
+
+The WhatsApp bot's own connection or QR setup is separate from linking the
+sender's Faimy account. Keep instance IDs and the channel encryption key stable
+while links are in use. Delete and recreate an instance if repurposing it for a
+different bot account, so existing links cannot follow the old instance ID.
+
 Submission input, action input/results, events, statuses, and completion data
 must remain JSON-serializable. Persist a message-to-run correlation before or
 immediately after `submitMessage()`. Treat `handleCompletion()` as idempotent:

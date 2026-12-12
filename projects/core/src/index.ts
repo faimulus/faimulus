@@ -111,6 +111,7 @@ export {
   SqliteChannelStore,
   type ChannelStore,
 } from "./runtime/channels/store";
+export type { ChannelAccountLinks } from "./runtime/channels/account-links";
 export type { RuntimeLeaseStore } from "./runtime/leases";
 export {
   ChannelRuntime,

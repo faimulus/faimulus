@@ -31,3 +31,39 @@ Callback URLs are server configuration, never caller input. Channel callbacks us
 ## WhatsApp cautions
 
 Baileys is an unofficial WhatsApp Web client. Upstream changes can break it and account restrictions are possible. Use a dedicated account and never use the integration for unsolicited or bulk messaging. A provider send immediately before a crash may repeat because WhatsApp offers no idempotency key.
+
+## Personal MCP tools in WhatsApp
+
+Enable the feature per hosted instance with an operator-owned profile, for
+example:
+
+```dotenv
+WHATSAPP_PERSONAL_MCP_PROFILES={"whatsapp-default":["google_calendar/list_calendars","google_calendar/list_events","youtube/list_watches"]}
+```
+
+An unlisted or disabled instance has no personal access. Use an updated
+[trusted WhatsApp driver](../guide/channel-driver-reference#private-whatsapp-account-linking).
+Configure existing HTTP MCP toolsets named `google_calendar` (OAuth2) and
+`youtube` (user-scoped bearer) with HTTPS endpoints (loopback HTTP is allowed
+for local development). YouTube's MCP endpoint must implement `list_watches`
+as a read of the authenticated user's subscriptions. Configure the Google
+connection with read-only calendar scopes.
+
+Personal access is the intersection of the instance profile, the user's
+explicit consent, the configured toolset's available tools, and the workflow's
+declared capabilities and host policy. If the channel has a workflow permission
+profile, it must also select the capability; a shared assignment alone does
+not grant access to personal credentials. The three names above are the only
+personal tools supported; pairing does not grant writes or interactive
+approval. If unlinked traffic should still use the same workflow, declare its
+personal tool capabilities as `required: false` and handle missing tools.
+
+The linked run remains owned by the channel, with its own channel-side session,
+not the user's Faimy session. Personal credentials are resolved only by the
+local MCP client, including on resume; they are not sent to workflow inputs,
+models or external runners. Credentials may be used for MCP tool discovery
+before an approval, but not for the pending tool call. Revocation applies to
+subsequent requests; it does not retract a response already sent. Use workflows
+that keep personal tool output in the private chat, not ones that publish it
+to shared destinations or shared named memory. The [Faimy API](../reference/http-api#faimy-link-a-private-whatsapp-sender)
+manages pairing and consent without storing new provider credentials.

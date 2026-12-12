@@ -7,6 +7,7 @@ import type {
 } from "../drivers/workspace-drivers";
 import { LocalFaimulusClient } from "../runtime/channels/faimulus-client";
 import { ChannelRuntime } from "../runtime/channels/runtime";
+import type { ChannelAccountLinks } from "../runtime/channels/account-links";
 import type { ChannelStore } from "../runtime/channels/store";
 import type { RuntimeLeaseStore } from "../runtime/leases";
 import type { RuntimeLogger } from "../runtime/logging";
@@ -21,6 +22,7 @@ import type {
 import type { WorkspaceSnapshot } from "./workspace-generations";
 
 export function configureApplicationChannels({
+  channelAccountLinks,
   options,
   environment,
   runDataDir,
@@ -35,6 +37,7 @@ export function configureApplicationChannels({
   logger,
   current,
 }: {
+  channelAccountLinks?: ChannelAccountLinks;
   options: CreateFaimulusApplicationOptions;
   environment: Environment;
   runDataDir: string;
@@ -113,6 +116,7 @@ export function configureApplicationChannels({
     asyncRuns,
     runStore: runs,
     channelStore: channels,
+    accountLinks: channelAccountLinks,
     registeredTool: (toolsetName, toolName) =>
       current().execution.hasRegisteredTool(toolsetName, toolName),
   });
@@ -126,6 +130,7 @@ export function configureApplicationChannels({
       store: leases,
       ownerId: `application-${process.pid}-${randomUUID()}`,
     },
+    channelAccountLinks,
   );
   asyncRuns.onSettled(async (run) => {
     if (!channelClient.owns(run)) return;

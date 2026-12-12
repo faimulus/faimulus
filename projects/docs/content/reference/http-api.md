@@ -188,6 +188,44 @@ originating channel and default to `{ private: true, broadcasted: false }`. The
 server fixes the callback URL from its registry and derives idempotency from
 instance/message identity.
 
+## Faimy: link a private WhatsApp sender
+
+These are account self-service routes. The authenticated Faimy proxy must strip
+any client-supplied identity header, then set the configured
+`TRUSTED_IDENTITY_HEADER` to the same user ID used by the MCP connection API.
+With resource isolation enabled, the proxy also supplies the application bearer
+credential, as it does for the MCP connection API.
+Do not expose Faimulus directly or forward its operator/run-inspection endpoints
+to ordinary users. None of the following routes accepts a user ID, sender ID,
+or MCP credential from Faimy.
+
+| Method   | Path                                                    | Result                                                                                                           |
+| -------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `POST`   | `/api/channels/whatsapp/:instanceId/account-link/start` | `201` with `{ code, expiresAt }`; no body required                                                               |
+| `GET`    | `/api/channels/whatsapp/:instanceId/account-link`       | `200` with `{ linked, allowedTools, availableTools, pairingExpiresAt? }`                                         |
+| `PUT`    | `/api/channels/whatsapp/:instanceId/account-link`       | Replace consent with `{ "allowedTools": ["google_calendar/list_events"] }`; returns the same status shape as GET |
+| `DELETE` | `/api/channels/whatsapp/:instanceId/account-link`       | `204`; delete the caller's link and cancel their pending code for this instance                                  |
+
+Show the authenticated user `/faimy-link <code>` and the target WhatsApp account
+for the selected instance. The user sends that exact command in a one-to-one
+chat with the instance, not to a group. Codes expire after five minutes, are
+single-use, and a new code replaces the caller's previous pending code for the
+instance. Do not retain, log, or put a code in a URL. Poll GET until `linked` is
+true; it never returns the code or WhatsApp sender ID. A new link has no tool
+consent. `availableTools` is the current channel profile, not the status of the
+user's Google/YouTube connection or any workflow. Send an empty array to revoke
+all tool consent without unlinking. Lists use exact, case-sensitive names; no
+wildcards. The connection endpoints in [MCP toolset registry](#mcp-toolset-registry)
+still manage provider credentials independently.
+
+Missing trusted identity returns `401`; starting on an unavailable instance
+or changing consent without a link returns `404`. Starting while linked
+returns `409`; to replace a sender, disconnect first. Invalid tool selections
+return `400`. Disconnect is idempotent and does not disconnect the underlying
+Google or YouTube account. HTTP channel-integration submissions cannot assert
+WhatsApp sender identity or run with personal connections. This feature
+requires the [hosted WhatsApp driver contract](../guide/channel-driver-reference#private-whatsapp-account-linking).
+
 ## Channel management API
 
 With resource isolation enabled, use the `ISOLATION_ADMIN_API_KEY` bearer credential for these management routes, including the channel workflow catalog. Permission-specific routes can use the separate permission admin key described below. Callbacks always use signature authentication instead.

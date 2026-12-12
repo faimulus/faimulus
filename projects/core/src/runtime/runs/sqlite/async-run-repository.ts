@@ -45,6 +45,7 @@ interface RunRow {
   authorization_json: string | null;
   session_id: string | null;
   owner: string | null;
+  channel_account_binding_json: string | null;
 }
 
 /** Persists and retrieves SQLite async run data. */
@@ -61,8 +62,8 @@ export class SqliteAsyncRunRepository {
     const inserted = this.db
       .prepare(
         `INSERT INTO async_runs
-      (id, flow_path, input_json, status, request_id, created_at, updated_at, started_at, callback_url, callback_status, callback_attempts, callback_next_attempt_at, debug, schedule_id, scheduled_for, source_key, integration_id, channel_instance_id, message_id, interaction_request_json, permissions_json, authorization_json, session_id, owner)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (id, flow_path, input_json, status, request_id, created_at, updated_at, started_at, callback_url, callback_status, callback_attempts, callback_next_attempt_at, debug, schedule_id, scheduled_for, source_key, integration_id, channel_instance_id, message_id, interaction_request_json, permissions_json, authorization_json, session_id, owner, channel_account_binding_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(source_key) WHERE source_key IS NOT NULL DO NOTHING`,
       )
       .run(
@@ -91,6 +92,9 @@ export class SqliteAsyncRunRepository {
         values.authorization ? JSON.stringify(values.authorization) : null,
         values.sessionId ?? null,
         values.owner ?? null,
+        values.channelAccountBinding
+          ? JSON.stringify(values.channelAccountBinding)
+          : null,
       );
     if (!inserted.changes && values.sourceKey) {
       const existing = await this.findBySourceKey(values.sourceKey);
@@ -568,6 +572,11 @@ export class SqliteAsyncRunRepository {
         : undefined,
       sessionId: row.session_id ?? undefined,
       owner: row.owner ?? undefined,
+      channelAccountBinding: row.channel_account_binding_json
+        ? (JSON.parse(
+            row.channel_account_binding_json,
+          ) as AsyncRunRecord["channelAccountBinding"])
+        : undefined,
     };
   }
 }

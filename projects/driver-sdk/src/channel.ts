@@ -34,13 +34,27 @@ export interface ChannelDriverContext {
   listWorkflows(): Promise<readonly ChannelWorkflowDescriptor[]>;
   submitMessage(
     request: ChannelMessageSubmission,
+    identity?: ChannelMessageIdentity,
   ): Promise<ChannelSubmittedRun>;
   resolveInteractionRequest(
     requestId: string,
     response: JsonValue,
+    identity?: ChannelMessageIdentity,
   ): Promise<ChannelInteractionResolvedRun>;
+  /** Handle a raw incoming message before submitting it to a workflow. Never submit handled commands. */
+  handleAccountLinkMessage?(
+    text: string,
+    identity?: ChannelMessageIdentity,
+  ): "not-pairing" | "linked" | "rejected";
   publishEvent(event: ChannelEvent): Promise<void>;
   publishStatus(status: ChannelStatus): Promise<void>;
+}
+
+/** Verified provider metadata, supplied separately from workflow input. */
+export interface ChannelMessageIdentity {
+  /** Stable canonical provider sender ID, not a display name or chat ID. */
+  readonly senderId: string;
+  readonly conversationType: "private" | "group";
 }
 
 /** Runtime object created by a driver for one configured instance. */

@@ -13,7 +13,7 @@ export function migrateRunDatabase(database: DatabaseSync): void {
       integration_id TEXT, channel_instance_id TEXT, message_id TEXT,
       interaction_request_json TEXT NOT NULL DEFAULT '{"private":false,"broadcasted":false}',
       permissions_json TEXT NOT NULL DEFAULT '[]',
-      authorization_json TEXT, session_id TEXT
+      authorization_json TEXT, session_id TEXT, channel_account_binding_json TEXT
     );
     CREATE INDEX IF NOT EXISTS async_runs_queue ON async_runs(status, created_at);
     CREATE INDEX IF NOT EXISTS async_runs_callbacks ON async_runs(callback_status, callback_next_attempt_at);
@@ -47,6 +47,10 @@ export function migrateRunDatabase(database: DatabaseSync): void {
   database.exec(
     "CREATE INDEX IF NOT EXISTS async_runs_owner_history ON async_runs(owner, flow_path, created_at, id)",
   );
+  if (!columns.some(({ name }) => name === "channel_account_binding_json"))
+    database.exec(
+      "ALTER TABLE async_runs ADD COLUMN channel_account_binding_json TEXT",
+    );
   database.exec(
     "CREATE INDEX IF NOT EXISTS async_runs_session ON async_runs(session_id, created_at)",
   );
@@ -206,6 +210,22 @@ export function migrateChannelDatabase(database: DatabaseSync): void {
       event_id TEXT NOT NULL,
       handled_at TEXT NOT NULL,
       PRIMARY KEY (instance_id, event_id)
+    );
+    CREATE TABLE IF NOT EXISTS whatsapp_pairings (
+      instance_id TEXT NOT NULL REFERENCES channel_instances(id) ON DELETE CASCADE,
+      principal_id TEXT NOT NULL,
+      code_hash TEXT NOT NULL UNIQUE,
+      expires_at INTEGER NOT NULL,
+      PRIMARY KEY (instance_id, principal_id)
+    );
+    CREATE TABLE IF NOT EXISTS whatsapp_account_links (
+      id TEXT PRIMARY KEY,
+      instance_id TEXT NOT NULL REFERENCES channel_instances(id) ON DELETE CASCADE,
+      principal_id TEXT NOT NULL,
+      sender_key TEXT NOT NULL,
+      tools_json TEXT NOT NULL DEFAULT '[]',
+      UNIQUE (instance_id, sender_key),
+      UNIQUE (instance_id, principal_id)
     );
   `);
 }

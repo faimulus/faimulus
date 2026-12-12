@@ -78,6 +78,7 @@ export interface AsyncRunRecord {
   authorization?: LaunchAuthorization;
   owner?: string;
   sessionId?: string;
+  channelAccountBinding?: import("../channels/account-links").ChannelAccountBinding;
 }
 
 /** Data contract describing run event. */
@@ -115,6 +116,7 @@ export interface CreateAsyncRun {
   authorization?: LaunchAuthorization;
   owner?: string;
   sessionId?: string;
+  channelAccountBinding?: import("../channels/account-links").ChannelAccountBinding;
   /** Creates the run already claimed so only the caller executes it. */
   startRunning?: boolean;
 }

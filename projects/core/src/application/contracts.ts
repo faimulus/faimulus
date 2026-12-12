@@ -31,6 +31,7 @@ import type {
 import type { ChannelIntegrationRegistry } from "../runtime/channels/integrations";
 import type { LocalFaimulusClient } from "../runtime/channels/faimulus-client";
 import type { ChannelRuntime } from "../runtime/channels/runtime";
+import type { ChannelAccountLinks } from "../runtime/channels/account-links";
 import type { ChannelStore } from "../runtime/channels/store";
 import type {
   ApplicationEventJournal,
@@ -120,6 +121,7 @@ export interface FaimulusApplication {
   readonly asyncRuns: AsyncRunService;
   readonly scheduler: ScheduleService;
   readonly channelRuntime?: ChannelRuntime;
+  readonly channelAccountLinks?: ChannelAccountLinks;
   readonly channelClient?: LocalFaimulusClient;
   readonly channelIntegrations: ChannelIntegrationRegistry;
   readonly mcpOAuth?: McpOAuthService;

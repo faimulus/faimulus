@@ -19,6 +19,7 @@ import {
   ChannelIntegrationRegistry,
   parseChannelIntegrations,
 } from "../runtime/channels/integrations";
+import { ChannelAccountLinks } from "../runtime/channels/account-links";
 import { silentRuntimeLogger } from "../runtime/logging";
 import {
   ApplicationLifecycle,
@@ -231,6 +232,13 @@ async function composeApplication(
     channels,
     applicationEventStore,
   } = resolveApplicationStorage(options, environment, runDataDir);
+  const channelAccountLinks = channels?.accountLinks
+    ? new ChannelAccountLinks(
+        environment["WHATSAPP_PERSONAL_MCP_PROFILES"] || "{}",
+        channels,
+        channels.accountLinks,
+      )
+    : undefined;
   const configuration = new WorkspaceConfigurationStore(
     workspaceSources,
     environment,
@@ -272,6 +280,7 @@ async function composeApplication(
   };
 
   const executionOptions = {
+    channelAccountLinks,
     modelCatalog: options.modelCatalog,
     baseToolsetCatalog: options.toolsetCatalog ?? new ToolsetCatalog(),
     workflowCheckpointStore: checkpointStore,
@@ -381,6 +390,7 @@ async function composeApplication(
 
   const { channelId, channelCatalog, channelRuntime, channelClient } =
     configureApplicationChannels({
+      channelAccountLinks,
       options,
       environment,
       runDataDir,
@@ -454,6 +464,7 @@ async function composeApplication(
     asyncRuns,
     scheduler,
     channelRuntime,
+    channelAccountLinks,
     channelClient,
     channelIntegrations,
     get mcpOAuth() {
