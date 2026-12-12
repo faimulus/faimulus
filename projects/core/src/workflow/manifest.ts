@@ -400,10 +400,14 @@ const workflowCapabilitySchema = z
   })
   .strict();
 
+export const workflowPackageIdSchema = z
+  .string()
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+
 const workflowManifestSchema = z
   .object({
     schemaVersion: z.literal(1),
-    id: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+    id: workflowPackageIdSchema,
     name: z.string().trim().min(1),
     description: z.string().trim().min(1),
     flow: z.string().trim().min(1),
@@ -506,7 +510,10 @@ async function exists(filePath: string): Promise<boolean> {
   }
 }
 
-function boundedPath(rootDir: string, candidate: string): string {
+export function resolveWorkflowFlowPath(
+  rootDir: string,
+  candidate: string,
+): string {
   if (path.isAbsolute(candidate))
     throw new WorkflowManifestError("Manifest flow path must be relative");
   const resolved = path.resolve(rootDir, candidate);
@@ -614,7 +621,7 @@ export async function discoverWorkflows(
     }
     ids.add(manifest.id);
 
-    const flowPath = boundedPath(directory, manifest.flow);
+    const flowPath = resolveWorkflowFlowPath(directory, manifest.flow);
     try {
       const workflow = await loadWorkflow(flowPath, { rootDir });
       discovered.push({
@@ -724,7 +731,7 @@ export function createWorkflowCatalog(
   );
 }
 
-function validateWorkflowDependencies(
+export function validateWorkflowDependencies(
   discovered: readonly DiscoveredWorkflow[],
   options: DiscoverWorkflowsOptions,
 ): DiscoveredWorkflow[] {

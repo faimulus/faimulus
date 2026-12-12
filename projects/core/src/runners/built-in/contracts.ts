@@ -1,3 +1,4 @@
+import type { NodeInputContext } from "../../workflow/transforms";
 import type { AiModelCatalog } from "../../ai/catalog";
 import type { NodeRegistry } from "../../nodes/registry";
 import type {
@@ -11,6 +12,7 @@ import type {
   NodeExecutionEnvelope,
   WorkflowContext,
   WorkflowDocument,
+  WorkflowNode,
 } from "../../workflow/contracts";
 import type {
   LaunchAuthorization,
@@ -120,4 +122,12 @@ export interface RunWorkflowOptions {
     decision: PermissionDecision,
     argumentsValue: Record<string, unknown>,
   ) => unknown | Promise<unknown>;
+}
+
+export interface WorkflowNodeRunner {
+  execute(
+    node: WorkflowNode,
+    input: Record<string, unknown>,
+  ): Promise<NodeExecutionEnvelope>;
+  readResource: NonNullable<NodeInputContext["readResource"]>;
 }

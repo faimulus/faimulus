@@ -197,6 +197,7 @@ export type { RuntimeStorage, RuntimeStores } from "./runtime/storage";
 export {
   parseWorkflowReferenceKey,
   workflowReferenceKey,
+  workflowReferencePrefix,
   type ParsedWorkflowReference,
 } from "./workflow/path";
 export { runnerRegistryFromEnvironmentValue } from "./runners/configuration";
@@ -212,3 +213,7 @@ export {
   ownsResource,
   type ResourcePrincipal,
 } from "./permissions/owner";
+export {
+  validateWorkflowPackage,
+  type WorkflowPackageInput,
+} from "./workflow/package-validation";

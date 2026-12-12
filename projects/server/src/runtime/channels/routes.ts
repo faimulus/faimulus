@@ -164,7 +164,7 @@ export function registerChannelIntegrationRoutes(
         return reply
           .status(404)
           .send(errorBody("WORKFLOW_NOT_FOUND", "Workflow was not found."));
-      const run = await options.asyncRuns.enqueueValidated({
+      const run = await options.asyncRuns.enqueueWithValidatedCallback({
         workflowReference: workflowReferenceKey(workflow),
         input: request.body.input,
         requestId: request.id,

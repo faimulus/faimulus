@@ -1,13 +1,14 @@
+import { createHash, randomBytes } from "node:crypto";
 import {
-  createCipheriv,
-  createDecipheriv,
-  createHash,
-  randomBytes,
-} from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
-import { FaimulusError } from "../../../errors";
-import { DatabaseSync } from "node:sqlite";
+  McpCredentialStore,
+  decodeMcpCredentialKey,
+  requirePrincipal,
+  type McpOAuthConnectionStatus,
+  type OAuthState,
+  type OAuthRegistration,
+  type OAuthTokens,
+} from "./credentials";
+export type { McpOAuthConnectionStatus } from "./credentials";
 import type { McpOAuthProvider } from "../../../workspace/toolsets/contracts";
 import { silentRuntimeLogger, type RuntimeLogger } from "../../logging";
 
@@ -24,40 +25,9 @@ interface OAuthMetadata {
 interface ProtectedResourceMetadata {
   authorization_servers?: string[];
 }
-interface OAuthState {
-  verifier: string;
-  clientId: string;
-  clientSecret?: string;
-  tokenEndpoint: string;
-  redirectUri: string;
-  resource: string;
-}
-interface OAuthRegistration {
-  clientId: string;
-  clientSecret?: string;
-  tokenEndpoint: string;
-  authorizationEndpoint: string;
-  redirectUri: string;
-}
-interface OAuthTokens {
-  accessToken: string;
-  refreshToken?: string;
-  expiresAt?: number;
-  clientId: string;
-  clientSecret?: string;
-  tokenEndpoint: string;
-  resource: string;
-}
-
-export interface McpOAuthConnectionStatus {
-  connected: boolean;
-  expiresAt?: string;
-}
-
-/** Stores encrypted per-principal credentials for remote MCP toolsets. */
+/** Manages OAuth connections and exposes per-principal MCP credentials. */
 export class McpOAuthService {
-  private readonly db: DatabaseSync;
-  private readonly key: Buffer;
+  private readonly credentials: McpCredentialStore;
   private readonly pendingRefreshes = new Map<
     string,
     Promise<string | undefined>
@@ -70,34 +40,9 @@ export class McpOAuthService {
     private readonly fetcher: typeof fetch = fetch,
     private readonly logger: RuntimeLogger = silentRuntimeLogger,
   ) {
-    this.key = decodeKey(encryptionKey);
+    const key = decodeMcpCredentialKey(encryptionKey);
     if (redirectUri) secureRedirectUri(redirectUri);
-    if (filename !== ":memory:")
-      fs.mkdirSync(path.dirname(path.resolve(filename)), { recursive: true });
-    this.db = new DatabaseSync(filename);
-    this.db.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA foreign_keys = ON;
-      PRAGMA busy_timeout = 5000;
-      CREATE TABLE IF NOT EXISTS mcp_oauth_registrations (
-        toolset_name TEXT PRIMARY KEY, encrypted_payload TEXT NOT NULL, updated_at TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS mcp_oauth_states (
-        state TEXT PRIMARY KEY, toolset_name TEXT NOT NULL, principal_id TEXT NOT NULL,
-        encrypted_payload TEXT NOT NULL, expires_at INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS mcp_oauth_states_expiry ON mcp_oauth_states(expires_at);
-      CREATE TABLE IF NOT EXISTS mcp_oauth_connections (
-        toolset_name TEXT NOT NULL, principal_id TEXT NOT NULL, encrypted_payload TEXT NOT NULL,
-        expires_at INTEGER, updated_at TEXT NOT NULL,
-        PRIMARY KEY (toolset_name, principal_id)
-      );
-      CREATE TABLE IF NOT EXISTS mcp_bearer_connections (
-        toolset_name TEXT NOT NULL, principal_id TEXT NOT NULL,
-        encrypted_payload TEXT NOT NULL, updated_at TEXT NOT NULL,
-        PRIMARY KEY (toolset_name, principal_id)
-      );
-    `);
+    this.credentials = new McpCredentialStore(filename, key);
   }
 
   async start(
@@ -146,21 +91,13 @@ export class McpOAuthService {
       redirectUri,
       resource,
     };
-    this.db
-      .prepare("DELETE FROM mcp_oauth_states WHERE expires_at <= ?")
-      .run(Date.now());
-    this.db
-      .prepare(
-        `INSERT INTO mcp_oauth_states
-      (state, toolset_name, principal_id, encrypted_payload, expires_at) VALUES (?, ?, ?, ?, ?)`,
-      )
-      .run(
-        state,
-        toolsetName,
-        principalId,
-        this.encrypt(`state:${state}`, JSON.stringify(payload)),
-        expiresAt,
-      );
+    this.credentials.saveState(
+      state,
+      toolsetName,
+      principalId,
+      payload,
+      expiresAt,
+    );
     const authorizationUrl = secureUrl(
       metadata.authorization_endpoint,
       "OAuth authorization endpoint",
@@ -190,37 +127,22 @@ export class McpOAuthService {
     providerError?: string,
     context: OAuthDiagnosticContext = {},
   ): Promise<{ toolsetName: string }> {
-    const row = this.db
-      .prepare(
-        `DELETE FROM mcp_oauth_states
-      WHERE state = ? AND expires_at > ?
-      RETURNING toolset_name, principal_id, encrypted_payload, expires_at`,
-      )
-      .get(state, Date.now()) as
-      | {
-          toolset_name: string;
-          principal_id: string;
-          encrypted_payload: string;
-          expires_at: number;
-        }
-      | undefined;
-    if (!row) throw new Error("OAuth state is invalid or expired");
+    const connection = this.credentials.takeState(state);
+    if (!connection) throw new Error("OAuth state is invalid or expired");
     if (providerError) throw new Error("OAuth authorization was declined");
     if (!code)
       throw new Error("OAuth callback is missing its authorization code");
     this.logger.info(
       {
         event: "mcp_oauth_callback_received",
-        toolsetName: safeLogValue(row.toolset_name),
+        toolsetName: safeLogValue(connection.toolsetName),
         requestId: safeLogValue(context.requestId),
         codePresent: Boolean(code),
         providerErrorPresent: Boolean(providerError),
       },
       "MCP OAuth callback received",
     );
-    const flow = JSON.parse(
-      this.decrypt(`state:${state}`, row.encrypted_payload),
-    ) as OAuthState;
+    const flow = connection.readPayload();
     const tokens = await this.tokenRequest(
       flow.tokenEndpoint,
       {
@@ -233,40 +155,29 @@ export class McpOAuthService {
         ...(flow.clientSecret ? { client_secret: flow.clientSecret } : {}),
       },
       {
-        toolsetName: row.toolset_name,
+        toolsetName: connection.toolsetName,
         requestId: context.requestId,
         state,
       },
     );
-    this.saveTokens(row.toolset_name, row.principal_id, {
-      accessToken: tokens.access_token,
-      refreshToken: tokens.refresh_token,
-      expiresAt: tokenExpiry(tokens.expires_in),
-      clientId: flow.clientId,
-      clientSecret: flow.clientSecret,
-      tokenEndpoint: flow.tokenEndpoint,
-      resource: flow.resource,
-    });
-    return { toolsetName: row.toolset_name };
+    this.credentials.saveTokens(
+      connection.toolsetName,
+      connection.principalId,
+      {
+        accessToken: tokens.access_token,
+        refreshToken: tokens.refresh_token,
+        expiresAt: tokenExpiry(tokens.expires_in),
+        clientId: flow.clientId,
+        clientSecret: flow.clientSecret,
+        tokenEndpoint: flow.tokenEndpoint,
+        resource: flow.resource,
+      },
+    );
+    return { toolsetName: connection.toolsetName };
   }
 
   status(toolsetName: string, principalId: string): McpOAuthConnectionStatus {
-    requirePrincipal(principalId);
-    const row = this.db
-      .prepare(
-        `SELECT expires_at FROM mcp_oauth_connections
-      WHERE toolset_name = ? AND principal_id = ?`,
-      )
-      .get(toolsetName, principalId) as
-      { expires_at: number | null } | undefined;
-    return row
-      ? {
-          connected: true,
-          ...(row.expires_at
-            ? { expiresAt: new Date(row.expires_at).toISOString() }
-            : {}),
-        }
-      : { connected: false };
+    return this.credentials.status(toolsetName, principalId);
   }
 
   async accessToken(
@@ -274,19 +185,8 @@ export class McpOAuthService {
     principalId: string,
     context: OAuthDiagnosticContext = {},
   ): Promise<string | undefined> {
-    requirePrincipal(principalId);
-    const row = this.db
-      .prepare(
-        `SELECT encrypted_payload FROM mcp_oauth_connections
-      WHERE toolset_name = ? AND principal_id = ?`,
-      )
-      .get(toolsetName, principalId) as
-      { encrypted_payload: string } | undefined;
-    if (!row) return undefined;
-    const aad = `connection:${toolsetName}:${principalId}`;
-    const tokens = JSON.parse(
-      this.decrypt(aad, row.encrypted_payload),
-    ) as OAuthTokens;
+    const tokens = this.credentials.tokens(toolsetName, principalId);
+    if (!tokens) return undefined;
     if (!tokens.expiresAt || tokens.expiresAt > Date.now() + 60_000)
       return tokens.accessToken;
     if (!tokens.refreshToken) {
@@ -309,88 +209,34 @@ export class McpOAuthService {
   }
 
   disconnect(toolsetName: string, principalId: string): void {
-    requirePrincipal(principalId);
-    this.db
-      .prepare(
-        "DELETE FROM mcp_oauth_connections WHERE toolset_name = ? AND principal_id = ?",
-      )
-      .run(toolsetName, principalId);
+    this.credentials.disconnect(toolsetName, principalId);
   }
 
-  /** Stores a user-supplied remote MCP bearer token encrypted at rest. */
   saveBearerToken(
     toolsetName: string,
     principalId: string,
     token: string,
   ): McpOAuthConnectionStatus {
-    requirePrincipal(principalId);
-    const value = token.trim();
-    if (!value || value.length > 8192 || /[\r\n]/.test(value))
-      throw new FaimulusError(
-        "MCP_BEARER_TOKEN_INVALID",
-        "MCP connection token must be a non-empty single-line value of at most 8192 characters.",
-        "invalid-input",
-      );
-    const aad = `bearer:${toolsetName}:${principalId}`;
-    const encrypted = this.encrypt(aad, JSON.stringify({ token: value }));
-    this.db
-      .prepare(
-        `INSERT INTO mcp_bearer_connections
-          (toolset_name, principal_id, encrypted_payload, updated_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(toolset_name, principal_id) DO UPDATE SET
-          encrypted_payload = excluded.encrypted_payload,
-          updated_at = excluded.updated_at`,
-      )
-      .run(toolsetName, principalId, encrypted, new Date().toISOString());
-    return { connected: true };
+    return this.credentials.saveBearerToken(toolsetName, principalId, token);
   }
 
-  /** Returns whether a principal has a stored bearer connection. */
   bearerStatus(
     toolsetName: string,
     principalId: string,
   ): McpOAuthConnectionStatus {
-    requirePrincipal(principalId);
-    const row = this.db
-      .prepare(
-        `SELECT 1 FROM mcp_bearer_connections
-         WHERE toolset_name = ? AND principal_id = ?`,
-      )
-      .get(toolsetName, principalId);
-    return { connected: Boolean(row) };
+    return this.credentials.bearerStatus(toolsetName, principalId);
   }
 
-  /** Loads a principal's bearer token from encrypted storage. */
   bearerToken(toolsetName: string, principalId: string): string | undefined {
-    requirePrincipal(principalId);
-    const row = this.db
-      .prepare(
-        `SELECT encrypted_payload FROM mcp_bearer_connections
-         WHERE toolset_name = ? AND principal_id = ?`,
-      )
-      .get(toolsetName, principalId) as
-      { encrypted_payload: string } | undefined;
-    if (!row) return undefined;
-    const aad = `bearer:${toolsetName}:${principalId}`;
-    const payload = JSON.parse(this.decrypt(aad, row.encrypted_payload)) as {
-      token?: unknown;
-    };
-    return typeof payload.token === "string" ? payload.token : undefined;
+    return this.credentials.bearerToken(toolsetName, principalId);
   }
 
-  /** Removes a principal's stored bearer connection. */
   disconnectBearer(toolsetName: string, principalId: string): void {
-    requirePrincipal(principalId);
-    this.db
-      .prepare(
-        "DELETE FROM mcp_bearer_connections WHERE toolset_name = ? AND principal_id = ?",
-      )
-      .run(toolsetName, principalId);
+    this.credentials.disconnectBearer(toolsetName, principalId);
   }
 
   close(): void {
-    this.db.close();
+    this.credentials.close();
   }
 
   private async refreshTokens(
@@ -420,7 +266,7 @@ export class McpOAuthService {
       tokens.accessToken = refreshed.access_token;
       tokens.refreshToken = refreshed.refresh_token ?? tokens.refreshToken;
       tokens.expiresAt = tokenExpiry(refreshed.expires_in);
-      this.saveTokens(toolsetName, principalId, tokens);
+      this.credentials.saveTokens(toolsetName, principalId, tokens);
       return tokens.accessToken;
     } catch (error) {
       this.logger.warn(
@@ -538,22 +384,14 @@ export class McpOAuthService {
     metadata: OAuthMetadata,
     redirectUri: string,
   ): Promise<OAuthRegistration> {
-    const cached = this.db
-      .prepare(
-        "SELECT encrypted_payload FROM mcp_oauth_registrations WHERE toolset_name = ?",
-      )
-      .get(toolsetName) as { encrypted_payload: string } | undefined;
+    const cached = this.credentials.registration(toolsetName);
     if (cached) {
-      const registration = JSON.parse(
-        this.decrypt(`registration:${toolsetName}`, cached.encrypted_payload),
-      ) as OAuthRegistration;
       if (
-        registration.tokenEndpoint === metadata.token_endpoint &&
-        registration.authorizationEndpoint ===
-          metadata.authorization_endpoint &&
-        registration.redirectUri === redirectUri
+        cached.tokenEndpoint === metadata.token_endpoint &&
+        cached.authorizationEndpoint === metadata.authorization_endpoint &&
+        cached.redirectUri === redirectUri
       )
-        return registration;
+        return cached;
     }
     if (!metadata.registration_endpoint)
       throw new Error(
@@ -599,19 +437,7 @@ export class McpOAuthService {
       ).toString(),
       redirectUri,
     };
-    this.db
-      .prepare(
-        `INSERT INTO mcp_oauth_registrations (toolset_name, encrypted_payload, updated_at)
-      VALUES (?, ?, ?) ON CONFLICT(toolset_name) DO UPDATE SET encrypted_payload = excluded.encrypted_payload, updated_at = excluded.updated_at`,
-      )
-      .run(
-        toolsetName,
-        this.encrypt(
-          `registration:${toolsetName}`,
-          JSON.stringify(registration),
-        ),
-        new Date().toISOString(),
-      );
+    this.credentials.saveRegistration(toolsetName, registration);
     return registration;
   }
 
@@ -721,58 +547,6 @@ export class McpOAuthService {
       throw new Error(`OAuth discovery failed (${response.status})`);
     return (await response.json()) as T;
   }
-
-  private saveTokens(
-    toolsetName: string,
-    principalId: string,
-    tokens: OAuthTokens,
-  ): void {
-    const aad = `connection:${toolsetName}:${principalId}`;
-    this.db
-      .prepare(
-        `INSERT INTO mcp_oauth_connections
-      (toolset_name, principal_id, encrypted_payload, expires_at, updated_at) VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(toolset_name, principal_id) DO UPDATE SET encrypted_payload = excluded.encrypted_payload,
-      expires_at = excluded.expires_at, updated_at = excluded.updated_at`,
-      )
-      .run(
-        toolsetName,
-        principalId,
-        this.encrypt(aad, JSON.stringify(tokens)),
-        tokens.expiresAt ?? null,
-        new Date().toISOString(),
-      );
-  }
-
-  private encrypt(aad: string, value: string): string {
-    const iv = randomBytes(12);
-    const cipher = createCipheriv("aes-256-gcm", this.key, iv);
-    cipher.setAAD(Buffer.from(aad));
-    const encrypted = Buffer.concat([
-      cipher.update(value, "utf8"),
-      cipher.final(),
-    ]);
-    return [iv, cipher.getAuthTag(), encrypted]
-      .map((part) => part.toString("base64"))
-      .join(".");
-  }
-
-  private decrypt(aad: string, value: string): string {
-    const [iv, tag, encrypted] = value.split(".");
-    if (!iv || !tag || !encrypted)
-      throw new Error("Stored OAuth credential is invalid");
-    const decipher = createDecipheriv(
-      "aes-256-gcm",
-      this.key,
-      Buffer.from(iv, "base64"),
-    );
-    decipher.setAAD(Buffer.from(aad));
-    decipher.setAuthTag(Buffer.from(tag, "base64"));
-    return Buffer.concat([
-      decipher.update(Buffer.from(encrypted, "base64")),
-      decipher.final(),
-    ]).toString("utf8");
-  }
 }
 
 function safeLogValue(value: string | undefined): string | undefined {
@@ -857,17 +631,6 @@ function safeProviderDescription(
   return description.slice(0, 256);
 }
 
-function decodeKey(value: string): Buffer {
-  const key = Buffer.from(value, "base64");
-  if (key.byteLength !== 32)
-    throw new Error(
-      "MCP_OAUTH_ENCRYPTION_KEY must be a base64-encoded 32-byte key",
-    );
-  return key;
-}
-function requirePrincipal(value: string): void {
-  if (!value.trim()) throw new Error("A trusted user identity is required");
-}
 function tokenExpiry(seconds?: number): number | undefined {
   return seconds === undefined ? undefined : Date.now() + seconds * 1000;
 }

@@ -32,8 +32,15 @@ describe("workflow validation route", () => {
 
   async function request(
     flowYaml: string,
-    assets: Record<string, string> = {},
-    availableWorkflowNames: string[] = [],
+    {
+      assets = {},
+      active = [],
+      proposedManifest = manifestYaml,
+    }: {
+      assets?: Record<string, string>;
+      active?: { id: string; tool: string; calls?: string }[];
+      proposedManifest?: string;
+    } = {},
   ) {
     const app = Fastify();
     apps.push(app);
@@ -45,8 +52,11 @@ describe("workflow validation route", () => {
     const application = {
       workflows: {
         list: vi.fn(() =>
-          availableWorkflowNames.map((name) => ({
-            manifest: { tool: { name } },
+          active.map(({ id, tool, calls }) => ({
+            manifest: { id, tool: { name: tool } },
+            workflow: {
+              nodes: calls ? [{ type: "workflow", workflow: calls }] : [],
+            },
           })),
         ),
         reload: vi.fn(async () => []),
@@ -61,7 +71,12 @@ describe("workflow validation route", () => {
       method: "POST",
       url: "/api/workflows/validate",
       headers: { "x-test-user": "test-user" },
-      payload: { id: "validation-test", manifestYaml, flowYaml, assets },
+      payload: {
+        id: "validation-test",
+        manifestYaml: proposedManifest,
+        flowYaml,
+        assets,
+      },
     });
   }
 
@@ -127,7 +142,9 @@ describe("workflow validation route", () => {
 
   it("checks workflow node references against the active workflow catalog", async () => {
     const flow = `start: child\nnodes:\n  - id: child\n    type: workflow\n    workflow: book/convert\nconnections: []\n`;
-    const valid = await request(flow, {}, ["book/convert"]);
+    const valid = await request(flow, {
+      active: [{ id: "convert", tool: "book/convert" }],
+    });
     expect(valid.json()).toEqual({ valid: true, issues: [] });
     const invalid = await request(flow);
     expect(invalid.json().valid).toBe(false);
@@ -136,8 +153,51 @@ describe("workflow validation route", () => {
     );
   });
 
+  it("rejects a candidate that closes a cycle with an active workflow", async () => {
+    const response = await request(
+      "start: child\nnodes:\n  - id: child\n    type: workflow\n    workflow: existing\nconnections: []\n",
+      {
+        active: [{ id: "existing", tool: "existing", calls: "candidate" }],
+        proposedManifest:
+          manifestYaml +
+          "tool:\n  name: candidate\n  description: Test\n  inputSchema: { type: object }\n",
+      },
+    );
+    expect(response.json()).toMatchObject({
+      valid: false,
+      issues: [
+        {
+          message: expect.stringContaining(
+            "Workflow dependency cycle detected",
+          ),
+        },
+      ],
+    });
+  });
+
+  it("checks dependants against the replacement, not the old workflow", async () => {
+    const response = await request(validFlowYaml, {
+      active: [
+        { id: "validation-test", tool: "previous-tool" },
+        { id: "existing", tool: "existing", calls: "previous-tool" },
+      ],
+    });
+    expect(response.json()).toMatchObject({
+      valid: false,
+      issues: [
+        {
+          message: expect.stringContaining(
+            "unknown composable workflow 'previous-tool'",
+          ),
+        },
+      ],
+    });
+  });
+
   it("rejects unsafe asset paths", async () => {
-    const response = await request(validFlowYaml, { "../escape.md": "unsafe" });
+    const response = await request(validFlowYaml, {
+      assets: { "../escape.md": "unsafe" },
+    });
     expect(response.json().valid).toBe(false);
     expect(response.json().issues[0].message).toContain("unsafe");
   });

@@ -236,7 +236,7 @@ export class LocalFaimulusClient implements FaimulusClient {
       // the effective list after checking which assignments are still valid.
       permissions.push({ id: `channel-shared:${id}`, tool, required: false });
     }
-    const run = await this.options.asyncRuns.enqueueValidated({
+    const run = await this.options.asyncRuns.enqueueWithValidatedCallback({
       workflowReference: workflowReferenceKey(workflow),
       input: request.input,
       requestId: sourceKey,

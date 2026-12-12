@@ -5,20 +5,16 @@ import {
   isConfigurationFailure,
   isDependencyFailure,
   parseInteractionBooleanHeader,
-  toPublicRun,
-  ownsResource,
   launchAuthorization,
-  type AsyncRunRecord,
   type AuthorizationStore,
   type DiscoveredWorkflow,
-  type RunHistoryCursor,
   type RunStore,
   type LaunchAuthorization,
   type WorkflowLaunchService,
-  workflowReferenceKey,
 } from "@faimulus/core";
 import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import { errorBody } from "../../http/errors";
+import { registerWorkflowHistoryRoutes } from "../../runtime/runs/workflow-history-routes";
 import type { ResourceAccess } from "../../runtime/authorization/access";
 import { webhookDescriptor, workflowGraphDescriptor } from "./descriptors";
 import { FaimulusError } from "@faimulus/core";
@@ -44,7 +40,7 @@ export function registerWebhookRoutes(
   app: FastifyInstance,
   dependencies: WebhookRouteDependencies,
 ): void {
-  const { launches, runStore } = dependencies;
+  const { launches } = dependencies;
   const workflows = () =>
     dependencies
       .workflows()
@@ -71,95 +67,11 @@ export function registerWebhookRoutes(
     },
   );
 
-  app.get<{ Params: { id: string } }>(
-    "/api/webhooks/:id/runs",
-    async (request, reply) => {
-      const workflow = getWorkflow(request.params.id);
-      if (!workflow)
-        return reply
-          .status(404)
-          .send(errorBody("WORKFLOW_NOT_FOUND", "Workflow was not found."));
-      const viewer = dependencies.access.viewer(request.headers);
-      const runs = await runStore.findActiveByWorkflowReference(
-        workflowReferenceKey(workflow),
-        true,
-        viewer,
-      );
-      return runs
-        .filter((run) => ownsResource(viewer, run))
-        .map((run: AsyncRunRecord) =>
-          toPublicRun(run, undefined, {
-            includeDiagnostics: process.env.NODE_ENV !== "production",
-          }),
-        );
-    },
-  );
-
-  app.get<{
-    Params: { id: string };
-    Querystring: { limit?: number; cursor?: string };
-  }>(
-    "/api/webhooks/:id/runs/history",
-    {
-      schema: {
-        querystring: {
-          type: "object",
-          additionalProperties: false,
-          properties: {
-            limit: { type: "integer", minimum: 1, maximum: 500 },
-            cursor: { type: "string", minLength: 1, maxLength: 512 },
-          },
-        },
-      },
-    },
-    async (request, reply) => {
-      const workflow = getWorkflow(request.params.id);
-      if (!workflow)
-        return reply
-          .status(404)
-          .send(errorBody("WORKFLOW_NOT_FOUND", "Workflow was not found."));
-      const bearer = request.headers.authorization;
-      const token =
-        typeof bearer === "string" && bearer.startsWith("Bearer ")
-          ? bearer.slice(7)
-          : undefined;
-      const viewer = dependencies.access.viewer(request.headers);
-      if (
-        !dependencies.access.enabled &&
-        (!token || !dependencies.authorizationStore.authenticateApiKey(token))
-      )
-        return reply
-          .status(401)
-          .send(errorBody("API_KEY_REQUIRED", "A valid API key is required."));
-
-      const limit = request.query.limit ?? 100;
-      const cursor = request.query.cursor
-        ? decodeHistoryCursor(request.query.cursor)
-        : undefined;
-      const prefix = `${encodeURIComponent(workflow.origin.sourceId)}:${encodeURIComponent(workflow.manifest.id)}:`;
-      const page = (
-        await runStore.findTerminalByWorkflowReferencePrefix(
-          prefix,
-          limit + 1,
-          cursor,
-          viewer,
-        )
-      ).filter((run) => ownsResource(viewer, run));
-      const hasMore = page.length > limit;
-      const runs = hasMore ? page.slice(0, limit) : page;
-      const last = runs.at(-1);
-      return {
-        runs: runs.map((run: AsyncRunRecord) =>
-          toPublicRun(run, undefined, {
-            includeDiagnostics: process.env.NODE_ENV !== "production",
-          }),
-        ),
-        nextCursor:
-          hasMore && last
-            ? encodeHistoryCursor({ createdAt: last.createdAt, runId: last.id })
-            : null,
-      };
-    },
+  registerWorkflowHistoryRoutes(
+    app,
+    "/api/webhooks",
+    getWorkflow,
+    dependencies,
   );
 
   app.post<{ Params: { id: string; mode?: string } }>(
@@ -277,35 +189,6 @@ export function registerWebhookRoutes(
         .send({ runId: run.id, status: "queued", statusUrl: location });
     },
   );
-}
-
-export function encodeHistoryCursor(cursor: RunHistoryCursor): string {
-  return Buffer.from(JSON.stringify(cursor), "utf8").toString("base64url");
-}
-
-export function decodeHistoryCursor(value: string): RunHistoryCursor {
-  try {
-    const parsed = JSON.parse(
-      Buffer.from(value, "base64url").toString("utf8"),
-    ) as {
-      createdAt?: unknown;
-      runId?: unknown;
-    };
-    if (
-      typeof parsed.createdAt !== "string" ||
-      !Number.isFinite(Date.parse(parsed.createdAt)) ||
-      typeof parsed.runId !== "string" ||
-      !parsed.runId
-    )
-      throw new Error("Invalid run-history cursor");
-    return { createdAt: parsed.createdAt, runId: parsed.runId };
-  } catch {
-    throw new FaimulusError(
-      "RUN_HISTORY_CURSOR_INVALID",
-      "Run history cursor is invalid.",
-      "invalid-input",
-    );
-  }
 }
 
 function webhookBodyLimit(workflow: DiscoveredWorkflow): number {

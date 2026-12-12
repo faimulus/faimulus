@@ -425,7 +425,7 @@ connections:
         expect(closeOldMemoryRegistry).toHaveBeenCalledOnce(),
       );
       await expect(
-        app.asyncRuns.enqueueValidated({
+        app.asyncRuns.enqueueWithValidatedCallback({
           workflowReference: suspended.workflowReference,
           requestId: "retired-generation",
           input: {},

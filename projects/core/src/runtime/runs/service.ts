@@ -175,8 +175,8 @@ export class AsyncRunService {
     return () => this.settledListeners.delete(listener);
   }
 
-  /** Validates an optional user callback and maps policy failures to HTTP errors. */
-  async checkedCallback(value?: string): Promise<string | undefined> {
+  /** Validates an optional user callback and reports policy failures as application errors. */
+  async validateRunCallbackUrl(value?: string): Promise<string | undefined> {
     if (!value) return undefined;
     if (!this.options.callbackSecret)
       throw new FaimulusError(
@@ -204,15 +204,17 @@ export class AsyncRunService {
   async enqueue(values: CreateAsyncRun): Promise<AsyncRunRecord> {
     const release = this.options.retainWorkflow?.(values.workflowReference);
     try {
-      const callbackUrl = await this.checkedCallback(values.callbackUrl);
+      const callbackUrl = await this.validateRunCallbackUrl(values.callbackUrl);
       return await this.persistQueuedRun({ ...values, callbackUrl });
     } finally {
       release?.();
     }
   }
 
-  /** Persists a prevalidated run and wakes the dispatcher after it is durable. */
-  async enqueueValidated(values: CreateAsyncRun): Promise<AsyncRunRecord> {
+  /** Queues a run whose callback URL has already been validated or supplied by a trusted integration. */
+  async enqueueWithValidatedCallback(
+    values: CreateAsyncRun,
+  ): Promise<AsyncRunRecord> {
     const release = this.options.retainWorkflow?.(values.workflowReference);
     try {
       return await this.persistQueuedRun(values);
@@ -701,7 +703,7 @@ export class AsyncRunService {
           remoteModels,
           toolPolicies,
         ) => {
-          const base = await execution.baseOptions(
+          const base = await execution.buildExecutionOptions(
             log,
             workflow,
             catalog,

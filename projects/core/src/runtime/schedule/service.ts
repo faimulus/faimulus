@@ -512,7 +512,7 @@ export class ScheduleService {
             interactionRequest: schedule.interactionRequest,
           };
           const run = this.options.isolateResources
-            ? await this.options.asyncRuns.enqueueValidated(values)
+            ? await this.options.asyncRuns.enqueueWithValidatedCallback(values)
             : await this.options.asyncRuns.enqueue(values);
           if (isDeepStrictEqual(this.options.store.find(schedule.id), schedule))
             this.options.store.markTriggered(schedule.id, {

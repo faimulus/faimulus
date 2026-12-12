@@ -15,6 +15,7 @@ export interface WorkflowExecuteOptions {
   permissionIds?: readonly string[];
   sessionId?: string;
   logger?: RuntimeLogger;
+  mapExecutionError?: (error: unknown) => FaimulusError;
 }
 
 export interface WorkflowEnqueueOptions {
@@ -60,8 +61,12 @@ export class WorkflowLaunchService {
     );
   }
 
+  find(workflowId: string): DiscoveredWorkflow | undefined {
+    return this.registry.get(workflowId);
+  }
+
   get(workflowId: string): DiscoveredWorkflow {
-    const workflow = this.registry.get(workflowId);
+    const workflow = this.find(workflowId);
     if (!workflow)
       throw new FaimulusError(
         "WORKFLOW_NOT_FOUND",
@@ -105,6 +110,7 @@ export class WorkflowLaunchService {
         { err: error, workflowId, workflowPath: workflow.flowPath },
         "workflow execution crashed",
       );
+      if (options.mapExecutionError) throw options.mapExecutionError(error);
       throw normalizeError(error, {
         code: "WORKFLOW_EXECUTION_FAILED",
         category: "internal",
@@ -138,9 +144,29 @@ export class WorkflowLaunchService {
   }
 
   enqueue(workflowId: string, input: unknown, options: WorkflowEnqueueOptions) {
+    return this.asyncRuns.enqueue(
+      this.buildQueuedRun(workflowId, input, options),
+    );
+  }
+
+  enqueueWithValidatedCallback(
+    workflowId: string,
+    input: unknown,
+    options: WorkflowEnqueueOptions,
+  ) {
+    return this.asyncRuns.enqueueWithValidatedCallback(
+      this.buildQueuedRun(workflowId, input, options),
+    );
+  }
+
+  private buildQueuedRun(
+    workflowId: string,
+    input: unknown,
+    options: WorkflowEnqueueOptions,
+  ) {
     const workflow = this.get(workflowId);
     const { permissionIds, ...runOptions } = options;
-    return this.asyncRuns.enqueue({
+    return {
       workflowReference: workflowReferenceKey(workflow),
       input,
       ...runOptions,
@@ -148,6 +174,6 @@ export class WorkflowLaunchService {
         workflow.manifest.permissions?.tools ?? [],
         permissionIds,
       ),
-    });
+    };
   }
 }

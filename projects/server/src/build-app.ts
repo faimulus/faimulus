@@ -364,9 +364,7 @@ export async function buildApp(
   registerRunRoutes(app, {
     store: runStore,
     asyncRuns,
-    get execution() {
-      return sharedApplication.execution;
-    },
+    launches: sharedApplication.launches,
     workflows: discoveredWorkflows,
     access,
     authorizationTokens,

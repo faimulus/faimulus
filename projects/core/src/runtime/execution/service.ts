@@ -498,8 +498,8 @@ export class WorkflowExecutionService {
     return { modelCatalog, remoteModels };
   }
 
-  /** Performs the base options operation for the workflow execution service. */
-  async baseOptions(
+  /** Builds runner options for local or remote workflow execution. */
+  async buildExecutionOptions(
     log: RuntimeLogger,
     workflow: WorkflowDocument,
     toolsetCatalog: ToolsetCatalog,
@@ -651,7 +651,7 @@ export class WorkflowExecutionService {
           runWorkflow(
             workflow,
             input,
-            await this.baseOptions(
+            await this.buildExecutionOptions(
               log,
               workflow,
               catalog,

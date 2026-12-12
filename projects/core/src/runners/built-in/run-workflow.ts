@@ -1,4 +1,3 @@
-import Ajv, { type AnySchema } from "ajv";
 import { AiModelCatalog } from "../../ai/catalog";
 import {
   ToolsetCatalog,
@@ -16,20 +15,14 @@ import { createBuiltInNodeRegistry } from "../../workflow/loader";
 import { NodeRegistry } from "../../nodes/registry";
 import type {
   NodeExecutionEnvelope,
-  WorkflowConnection,
   WorkflowDocument,
   WorkflowNode,
   WorkflowRunResult,
   WorkflowContext,
 } from "../../workflow/contracts";
-import type { RunWorkflowOptions } from "./contracts";
+import type { RunWorkflowOptions, WorkflowNodeRunner } from "./contracts";
 import { requiresRoutedTraversal } from "./execution-mode";
-import {
-  initializeWorkflowState,
-  publishWorkflowState,
-  readWorkflowState,
-  snapshotWorkflowState,
-} from "./state";
+import { initializeWorkflowState, snapshotWorkflowState } from "./state";
 import {
   initializeResourceCache,
   readCachedResource,
@@ -40,11 +33,10 @@ import {
   matchesTool,
   visibleWorkflowCapabilities,
 } from "../../permissions/evaluator";
-import {
-  describeError,
-  FaimulusError,
-  type FaimulusErrorCategory,
-} from "../../errors";
+import { FaimulusError } from "../../errors";
+import { failureEnvelope, validateJsonSchema } from "./execution-result";
+import { runRoutedWorkflow } from "./routed-workflow";
+import { runScheduledWorkflow } from "./scheduled-workflow";
 
 /** Exposes catalogued workflows through the same discovery shape as tools. */
 export class WorkflowToolset implements Toolset {
@@ -67,47 +59,6 @@ export class WorkflowToolset implements Toolset {
       "Workflow tools must be invoked through a workflow runtime",
     );
   }
-}
-
-/** Creates a serializable node failure envelope from an unknown error. */
-export function failureEnvelope(
-  code: string,
-  message: string,
-  details?: unknown,
-  category?: FaimulusErrorCategory,
-  diagnosticMessage?: string,
-): NodeExecutionEnvelope {
-  return {
-    status: "failure",
-    error: {
-      code,
-      message,
-      ...(category ? { category } : {}),
-      ...(details === undefined ? {} : { details }),
-      ...(diagnosticMessage ? { diagnosticMessage } : {}),
-    },
-  };
-}
-
-/** Converts an exception into a safe node failure while retaining diagnostics. */
-export function failureEnvelopeFromError(
-  error: unknown,
-  code = "EXECUTION_FAILED",
-  message = "Node execution failed.",
-): NodeExecutionEnvelope {
-  const descriptor = describeError(error, {
-    code,
-    message,
-    category: "internal",
-    includeDiagnostics: true,
-  });
-  return failureEnvelope(
-    descriptor.code,
-    descriptor.message,
-    descriptor.details,
-    descriptor.category,
-    descriptor.diagnosticMessage,
-  );
 }
 
 function effectivePermissions(options?: RunWorkflowOptions) {
@@ -180,46 +131,6 @@ async function createWorkflowContext(
       );
   }
   return { input, store: {}, tools, nodes: {}, history: [], loops: {} };
-}
-
-/** Validates JSON schema. */
-export function validateJsonSchema(
-  schema: unknown,
-  value: unknown,
-): { valid: true } | { valid: false; details: unknown } {
-  // Schemas are supplied by workflow documents, so strict AJV authoring rules
-  // are deliberately disabled while value validation remains comprehensive.
-  const ajv = new Ajv({ allErrors: true, strict: false });
-  const validate = ajv.compile(schema as AnySchema);
-  const valid = validate(value);
-  return valid
-    ? { valid: true }
-    : { valid: false, details: validate.errors ?? [] };
-}
-
-/** Validates and publishes writes before a node is reported as successful. */
-export function completeNodeOutput(
-  context: WorkflowContext,
-  node: WorkflowNode,
-  envelope: NodeExecutionEnvelope,
-  validateOutput = false,
-): NodeExecutionEnvelope {
-  if (envelope.status !== "success") return envelope;
-  if ((validateOutput || node.writeState) && node.outputSchema) {
-    const validation = validateJsonSchema(node.outputSchema, envelope.output);
-    if (!validation.valid)
-      return failureEnvelope(
-        "OUTPUT_VALIDATION_FAILED",
-        `Output validation failed for node '${node.id}'`,
-        validation.details,
-      );
-  }
-  try {
-    publishWorkflowState(context, node, envelope.output);
-    return envelope;
-  } catch (error) {
-    return failureEnvelopeFromError(error);
-  }
 }
 
 async function executeNode(
@@ -333,6 +244,38 @@ async function executeNode(
   );
 }
 
+/** Binds execution and resource reads to the same workflow context and catalogs. */
+export function createWorkflowNodeRunner(
+  workflow: WorkflowDocument,
+  context: WorkflowContext,
+  options: RunWorkflowOptions,
+  registry: NodeRegistry,
+  models: AiModelCatalog,
+  toolsets: ToolsetCatalog,
+): WorkflowNodeRunner {
+  return {
+    execute: (node, input) =>
+      executeNode(
+        node,
+        input,
+        models,
+        toolsets,
+        workflow,
+        options,
+        registry,
+        context,
+      ),
+    readResource: createResourceReader(
+      workflow,
+      context,
+      options,
+      registry,
+      models,
+      toolsets,
+    ),
+  };
+}
+
 function createResourceReader(
   workflow: WorkflowDocument,
   context: WorkflowContext,
@@ -375,43 +318,6 @@ function createResourceReader(
         );
       throw new Error(`Workflow resource '${id}' did not return text`);
     });
-}
-
-/** Builds the terminal workflow result and its execution metadata. */
-export function buildResult(
-  status: "success" | "failure" | "suspended",
-  finalNodeId: string,
-  finalEnvelope: NodeExecutionEnvelope,
-  nodes: Record<string, NodeExecutionEnvelope>,
-  startedAtMs: number,
-  validationWarnings: ReturnType<typeof validateWorkflow>,
-  context?: WorkflowContext,
-): WorkflowRunResult {
-  // History is the authoritative usage ledger for sequential/nested execution.
-  // Include the final envelope separately when failure or suspension prevented
-  // it from being appended to history.
-  const usageEnvelopes = context?.history.map(({ envelope }) => envelope) ?? [];
-  if (!usageEnvelopes.includes(finalEnvelope))
-    usageEnvelopes.push(finalEnvelope);
-  const costs = usageEnvelopes
-    .map(({ metadata }) => metadata?.creditsUsed)
-    .filter((value): value is number => typeof value === "number");
-  return {
-    status,
-    finalNodeId,
-    finalEnvelope,
-    nodes,
-    context,
-    metadata: {
-      durationMs: Date.now() - startedAtMs,
-      creditsUsed:
-        costs.length > 0
-          ? costs.reduce((total, cost) => total + cost, 0)
-          : undefined,
-      validationWarnings:
-        validationWarnings.length > 0 ? validationWarnings : undefined,
-    },
-  };
 }
 
 /** Invokes a tool selected by an agent while preserving workflow context. */
@@ -600,116 +506,6 @@ export async function invokeWorkflow(
   };
 }
 
-/** Runs the explicit agent loop until it finishes, fails, or suspends. */
-export async function runExplicitAgentWorkflow(
-  workflow: WorkflowDocument,
-  flowInput: unknown,
-  options: RunWorkflowOptions,
-  registry: NodeRegistry,
-  models: AiModelCatalog,
-  mcp: ToolsetCatalog,
-  warnings: ReturnType<typeof validateWorkflow>,
-  context: WorkflowContext,
-  startNodeId = workflow.start,
-  previous: NodeInputContext["previous"] = null,
-): Promise<WorkflowRunResult> {
-  // Sequential-mode nodes form an explicit routed chain. Unlike the general
-  // graph scheduler, exactly one matching outgoing edge advances execution.
-  const started = Date.now();
-  const byId = new Map(workflow.nodes.map((node) => [node.id, node]));
-  let current = startNodeId;
-  const readResource = createResourceReader(
-    workflow,
-    context,
-    options,
-    registry,
-    models,
-    mcp,
-  );
-  const envelopes: Record<string, NodeExecutionEnvelope> = {};
-  while (true) {
-    const node = byId.get(current)!;
-    await options.beforeNode?.(node.id);
-    await options.onNodeStart?.(node.id);
-    let input: Record<string, unknown>;
-    try {
-      ({ input } = await resolveNodeInput(node.input, {
-        flow: { input: flowInput },
-        nodes: context.nodes,
-        previous,
-        readResource,
-        context,
-        readState: (field, name) =>
-          readWorkflowState(context, node.id, field, name),
-      }));
-    } catch (error) {
-      const env = failureEnvelopeFromError(
-        error,
-        "EXPRESSION_EVALUATION_FAILED",
-        "Node input could not be evaluated.",
-      );
-      return buildResult(
-        "failure",
-        node.id,
-        env,
-        envelopes,
-        started,
-        warnings,
-        context,
-      );
-    }
-    const executed = await executeNode(
-      node,
-      input,
-      models,
-      mcp,
-      workflow,
-      options,
-      registry,
-      context,
-    );
-    const envelope = completeNodeOutput(context, node, executed);
-    envelopes[node.id] = envelope;
-    context.history.push({
-      sequence: context.history.length,
-      nodeId: node.id,
-      envelope,
-    });
-    await options.onNodeEnd?.(node.id, envelope);
-    if (envelope.status !== "success")
-      return buildResult(
-        envelope.status,
-        node.id,
-        envelope,
-        envelopes,
-        started,
-        warnings,
-        context,
-      );
-    context.nodes[node.id] = {
-      output: envelope.output,
-      metadata: envelope.metadata,
-    };
-    previous = { output: envelope.output };
-    const route = envelope.route ?? "default";
-    const next = workflow.connections.find(
-      (edge) => edge.from === node.id && (edge.route ?? "default") === route,
-    );
-    if (!next)
-      // A successful node with no matching route is a valid terminal node.
-      return buildResult(
-        "success",
-        node.id,
-        envelope,
-        envelopes,
-        started,
-        warnings,
-        context,
-      );
-    current = next.to;
-  }
-}
-
 /**
  * Validates and executes a workflow document.
  *
@@ -757,22 +553,7 @@ export async function runBuiltInWorkflow(
   for (const capability of effectivePermissions(options))
     toolsetCatalog.get(capability.tool.slice(0, capability.tool.indexOf("/")));
 
-  if (requiresRoutedTraversal(workflow)) {
-    // Controlled loops revisit nodes and therefore need routed traversal.
-    return runExplicitAgentWorkflow(
-      workflow,
-      flowInput,
-      options,
-      nodeRegistry,
-      modelCatalog,
-      toolsetCatalog,
-      validationWarnings,
-      workflowContext,
-    );
-  }
-
-  const incoming = new Map<string, WorkflowConnection[]>();
-  const readResource = createResourceReader(
+  const nodeRunner = createWorkflowNodeRunner(
     workflow,
     workflowContext,
     options,
@@ -780,291 +561,24 @@ export async function runBuiltInWorkflow(
     modelCatalog,
     toolsetCatalog,
   );
-  const outgoing = new Map<string, WorkflowConnection[]>();
-  for (const connection of workflow.connections) {
-    incoming.set(connection.to, [
-      ...(incoming.get(connection.to) ?? []),
-      connection,
-    ]);
-    outgoing.set(connection.from, [
-      ...(outgoing.get(connection.from) ?? []),
-      connection,
-    ]);
-  }
-
-  // Node state tracks execution eligibility and outcome. Edge state is separate
-  // because a successful node activates only the edge matching its chosen route.
-  type NodeState =
-    "pending" | "running" | "success" | "failure" | "suspended" | "inactive";
-  type EdgeState = "active" | "inactive";
-  const states = new Map(
-    workflow.nodes.map((node) => [node.id, "pending" as NodeState]),
-  );
-  const edgeStates = new Map<WorkflowConnection, EdgeState>();
-  const envelopes: Record<string, NodeExecutionEnvelope> = {};
-  const completedNodes: NodeInputContext["nodes"] = {};
-  let failureSeen = false;
-  let suspensionSeen = false;
-
-  if (options.resumeFrom) {
-    // Reconstruct both node and edge state. Merely marking nodes successful is
-    // insufficient because readiness depends on the route each node selected.
-    for (const [nodeId, envelope] of Object.entries(options.resumeFrom.nodes)) {
-      if (envelope.status !== "success") continue;
-      envelopes[nodeId] = envelope;
-      states.set(nodeId, "success");
-      completedNodes[nodeId] = {
-        output: envelope.output,
-        metadata: envelope.metadata,
-      };
-    }
-    envelopes[options.resumeFrom.nodeId] = options.resumeFrom.envelope;
-    states.set(options.resumeFrom.nodeId, "success");
-    completedNodes[options.resumeFrom.nodeId] = {
-      output: options.resumeFrom.envelope.output,
-      metadata: options.resumeFrom.envelope.metadata,
-    };
-    for (const [nodeId, envelope] of Object.entries(envelopes)) {
-      if (envelope.status !== "success") continue;
-      const route = envelope.route ?? "default";
-      for (const edge of outgoing.get(nodeId) ?? [])
-        edgeStates.set(
-          edge,
-          (edge.route ?? "default") === route ? "active" : "inactive",
-        );
-    }
-  }
-
-  const resolveInactiveNodes = (): void => {
-    // Inactivity propagates transitively: when every incoming route is known
-    // inactive, the node cannot run and none of its outgoing edges can activate.
-    let changed = true;
-    while (changed) {
-      changed = false;
-      for (const node of workflow.nodes) {
-        if (node.id === workflow.start || states.get(node.id) !== "pending")
-          continue;
-        const edges = incoming.get(node.id) ?? [];
-        if (
-          edges.length > 0 &&
-          edges.every((edge) => edgeStates.has(edge)) &&
-          edges.every((edge) => edgeStates.get(edge) === "inactive")
-        ) {
-          states.set(node.id, "inactive");
-          for (const edge of outgoing.get(node.id) ?? [])
-            edgeStates.set(edge, "inactive");
-          changed = true;
-        }
-      }
-    }
-  };
-
-  const readyNodes = (): WorkflowNode[] =>
-    workflow.nodes.filter((node) => {
-      if (states.get(node.id) !== "pending") return false;
-      if (node.id === workflow.start) return true;
-      const edges = incoming.get(node.id) ?? [];
-      return (
-        // Wait until every predecessor has resolved its route. At joins this
-        // prevents a fast branch from starting the node before slower branches
-        // have either activated or deactivated their incoming edges.
-        edges.length > 0 &&
-        edges.every((edge) => edgeStates.has(edge)) &&
-        edges.some((edge) => edgeStates.get(edge) === "active")
-      );
-    });
-
-  const runNode = async (node: WorkflowNode): Promise<void> => {
-    states.set(node.id, "running");
-    await options.beforeNode?.(node.id);
-    await options.onNodeStart?.(node.id);
-    let evaluatedInput: Record<string, unknown>;
-    try {
-      const activeIncoming = (incoming.get(node.id) ?? []).filter(
-        (edge) => edgeStates.get(edge) === "active",
-      );
-      const previousNode =
-        // `$previous` is intentionally defined only for a single active parent;
-        // joins must address predecessor outputs explicitly by node ID.
-        activeIncoming.length === 1
-          ? completedNodes[activeIncoming[0].from]
-          : undefined;
-      ({ input: evaluatedInput } = await resolveNodeInput(node.input, {
-        flow: { input: flowInput },
-        nodes: completedNodes,
-        previous: previousNode ? { output: previousNode.output } : null,
-        readResource,
-        context: workflowContext,
-        readState: (field, name) =>
-          readWorkflowState(workflowContext, node.id, field, name),
-      }));
-    } catch (error) {
-      const envelope = failureEnvelopeFromError(
-        error,
-        "EXPRESSION_EVALUATION_FAILED",
-        "Node input could not be evaluated.",
-      );
-      envelopes[node.id] = envelope;
-      states.set(node.id, "failure");
-      failureSeen = true;
-      for (const edge of outgoing.get(node.id) ?? [])
-        edgeStates.set(edge, "inactive");
-      await options.onNodeEnd?.(node.id, envelope);
-      return;
-    }
-
-    if (node.inputSchema) {
-      // Validate after expressions are resolved so the schema sees the exact
-      // value that will be passed to the executor.
-      const validation = validateJsonSchema(node.inputSchema, evaluatedInput);
-      if (!validation.valid) {
-        const envelope = failureEnvelope(
-          "INPUT_VALIDATION_FAILED",
-          `Input validation failed for node '${node.id}'`,
-          validation.details,
-        );
-        envelopes[node.id] = envelope;
-        states.set(node.id, "failure");
-        failureSeen = true;
-        for (const edge of outgoing.get(node.id) ?? [])
-          edgeStates.set(edge, "inactive");
-        await options.onNodeEnd?.(node.id, envelope);
-        return;
-      }
-    }
-
-    const executed = await executeNode(
-      node,
-      evaluatedInput,
-      modelCatalog,
-      toolsetCatalog,
+  if (requiresRoutedTraversal(workflow))
+    return runRoutedWorkflow(
       workflow,
+      flowInput,
       options,
-      nodeRegistry,
-      workflowContext,
-    );
-    const envelope = completeNodeOutput(workflowContext, node, executed, true);
-
-    envelopes[node.id] = envelope;
-    await options.onNodeEnd?.(node.id, envelope);
-
-    if (envelope.status === "failure") {
-      // A failed or suspended node cannot activate downstream routes. Already
-      // running siblings are allowed to settle, but no new work is scheduled.
-      states.set(node.id, "failure");
-      failureSeen = true;
-      for (const edge of outgoing.get(node.id) ?? [])
-        edgeStates.set(edge, "inactive");
-      return;
-    }
-    if (envelope.status === "suspended") {
-      states.set(node.id, "suspended");
-      suspensionSeen = true;
-      for (const edge of outgoing.get(node.id) ?? [])
-        edgeStates.set(edge, "inactive");
-      return;
-    }
-
-    states.set(node.id, "success");
-    completedNodes[node.id] = {
-      output: envelope.output,
-      metadata: envelope.metadata,
-    };
-    workflowContext.nodes[node.id] = completedNodes[node.id];
-    workflowContext.history.push({
-      sequence: workflowContext.history.length,
-      nodeId: node.id,
-      envelope,
-    });
-    const selectedRoute = envelope.route ?? "default";
-    for (const edge of outgoing.get(node.id) ?? []) {
-      edgeStates.set(
-        edge,
-        (edge.route ?? "default") === selectedRoute ? "active" : "inactive",
-      );
-    }
-  };
-
-  const running = new Map<string, Promise<void>>();
-  while (true) {
-    resolveInactiveNodes();
-    if (!failureSeen && !suspensionSeen) {
-      const ready = readyNodes();
-      const parallel = ready.filter(
-        (node) => nodeRegistry.get(node.type).executionMode !== "sequential",
-      );
-      // Sequential nodes can checkpoint shared context. Drain parallel work
-      // first and run one such node at a time so snapshots lose no completions.
-      const scheduled = options.sequential
-        ? ready.slice(0, 1)
-        : parallel.length > 0
-          ? parallel
-          : running.size === 0
-            ? ready.slice(0, 1)
-            : [];
-      for (const node of scheduled) {
-        running.set(node.id, runNode(node));
-        if (options.sequential) break;
-      }
-    }
-    if (running.size === 0) break;
-    const completedId = await Promise.race(
-      // Remove tasks as they settle, then recompute readiness. This permits
-      // independent branches to run concurrently without waiting for a batch.
-      [...running].map(([nodeId, execution]) => execution.then(() => nodeId)),
-    );
-    running.delete(completedId);
-  }
-
-  resolveInactiveNodes();
-  if (failureSeen) {
-    const failedNode = workflow.nodes.find(
-      (node) => states.get(node.id) === "failure",
-    )!;
-    return buildResult(
-      "failure",
-      failedNode.id,
-      envelopes[failedNode.id],
-      envelopes,
-      workflowStartedAtMs,
+      nodeRunner,
       validationWarnings,
       workflowContext,
     );
-  }
-  if (suspensionSeen) {
-    const suspendedNode = workflow.nodes.find(
-      (node) => states.get(node.id) === "suspended",
-    )!;
-    return buildResult(
-      "suspended",
-      suspendedNode.id,
-      envelopes[suspendedNode.id],
-      envelopes,
-      workflowStartedAtMs,
-      validationWarnings,
-      workflowContext,
-    );
-  }
 
-  const successful = workflow.nodes.filter(
-    (node) => states.get(node.id) === "success",
-  );
-  const terminal = successful.filter((node) =>
-    (outgoing.get(node.id) ?? []).every(
-      (edge) => edgeStates.get(edge) !== "active",
-    ),
-  );
-  // Document order is the stable tie-breaker when multiple successful branches
-  // terminate independently.
-  const finalNode = terminal.at(-1) ?? successful.at(-1);
-  if (!finalNode) throw new Error("Workflow did not execute any nodes");
-  return buildResult(
-    "success",
-    finalNode.id,
-    envelopes[finalNode.id],
-    envelopes,
-    workflowStartedAtMs,
+  return runScheduledWorkflow(
+    workflow,
+    flowInput,
+    options,
+    nodeRegistry,
+    nodeRunner,
     validationWarnings,
     workflowContext,
+    workflowStartedAtMs,
   );
 }

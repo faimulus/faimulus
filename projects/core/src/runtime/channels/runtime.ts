@@ -15,7 +15,9 @@ import type {
 } from "@faimulus/driver-sdk";
 import type { ChannelInstanceRecord, ChannelStore } from "./store";
 import type { RuntimeLeaseStore } from "../leases";
-import { FaimulusError, type FaimulusErrorCategory } from "../../errors";
+import { ChannelRuntimeError } from "./errors";
+import { ChannelDelivery } from "./delivery";
+export { ChannelRuntimeError } from "./errors";
 import type { RuntimeLogger } from "../logging";
 
 /** Host operations available to a channel driver runtime. */
@@ -43,26 +45,6 @@ export interface ChannelRuntimeLeaseOptions {
 /** Data contract describing channel instance view. */
 export interface ChannelInstanceView extends ChannelInstanceRecord {
   status: ChannelStatus;
-}
-
-/** User-facing channel lifecycle error with a transport-neutral category. */
-export class ChannelRuntimeError extends FaimulusError {
-  constructor(
-    message: string,
-    category: Extract<
-      FaimulusErrorCategory,
-      "invalid-input" | "not-found" | "conflict"
-    > = "invalid-input",
-    code = category === "not-found"
-      ? "CHANNEL_NOT_FOUND"
-      : category === "conflict"
-        ? "CHANNEL_CONFLICT"
-        : "CHANNEL_INVALID",
-    options: { cause?: unknown; details?: unknown } = {},
-  ) {
-    super(code, message, category, options);
-    this.name = "ChannelRuntimeError";
-  }
 }
 
 export class ChannelDriverReloadError extends Error {
@@ -106,6 +88,7 @@ export class ChannelRuntime {
     strict: false,
     useDefaults: true,
   });
+  private readonly delivery: ChannelDelivery;
   private drivers: ReadonlyMap<string, ChannelDriverDefinition>;
   private started = false;
   private readonly validators = new Map<string, ValidateFunction>();
@@ -123,6 +106,14 @@ export class ChannelRuntime {
     private readonly leases?: ChannelRuntimeLeaseOptions,
   ) {
     this.drivers = driverMap(drivers);
+    this.delivery = new ChannelDelivery({
+      store,
+      serialized: (id, operation) => this.serialized(id, operation),
+      instance: (id) => this.activeChannel(id)?.instance,
+      driver: (type) => this.driver(type),
+      validateValue: (schema, value, label) =>
+        this.validateValue(schema, value, label),
+    });
   }
 
   /** Performs the driver catalog operation for the channel runtime. */
@@ -429,108 +420,19 @@ export class ChannelRuntime {
     });
   }
 
-  /** Completes the operation and persists its result. */
-  async complete(completion: ChannelRunCompletion): Promise<boolean> {
-    const instanceId =
-      completion.channelInstanceId ??
-      (this.store.instance("whatsapp-default")
-        ? "whatsapp-default"
-        : undefined);
-    if (!instanceId)
-      throw new ChannelRuntimeError("Callback has no channel instance id");
-    return this.serialized(instanceId, async () => {
-      if (this.store.hasCompletion(instanceId, completion.runId)) return false;
-      const instance = this.activeChannel(instanceId)?.instance;
-      if (!this.store.instance(instanceId))
-        throw new ChannelRuntimeError(
-          "Callback channel instance was not found",
-          "not-found",
-        );
-      if (!instance?.handleCompletion)
-        throw new ChannelRuntimeError(
-          "Channel instance cannot handle completions",
-          "conflict",
-        );
-      await instance.handleCompletion({
-        ...completion,
-        channelInstanceId: instanceId,
-      });
-      this.store.recordCompletion(instanceId, completion.runId);
-      return true;
-    });
+  complete(completion: ChannelRunCompletion): Promise<boolean> {
+    return this.delivery.complete(completion);
   }
 
-  /** Performs the interaction request operation for the channel runtime. */
-  async interactionRequest(
-    request: ChannelInteractionRequest,
-  ): Promise<boolean> {
-    const instanceId = request.channelInstanceId;
-    if (!instanceId)
-      throw new ChannelRuntimeError(
-        "Interaction request has no channel instance id",
-      );
-    return this.serialized(instanceId, async () => {
-      if (this.store.hasEvent(instanceId, request.requestId)) return false;
-      const instance = this.activeChannel(instanceId)?.instance;
-      if (!this.store.instance(instanceId))
-        throw new ChannelRuntimeError(
-          "Interaction request channel instance was not found",
-          "not-found",
-        );
-      if (!instance?.handleInteractionRequest)
-        throw new ChannelRuntimeError(
-          "Channel instance cannot handle interaction requests",
-          "conflict",
-        );
-      await instance.handleInteractionRequest(request);
-      this.store.recordEvent(instanceId, request.requestId);
-      return true;
-    });
+  interactionRequest(request: ChannelInteractionRequest): Promise<boolean> {
+    return this.delivery.interactionRequest(request);
   }
 
-  /** Sends a message through the external provider. */
-  async send(
+  send(
     id: string,
     request: ChannelOutboundRequest,
   ): Promise<ChannelOutboundReceipt> {
-    return this.serialized(id, async () => {
-      const existing = this.store.outboundReceipt<ChannelOutboundReceipt>(
-        id,
-        request.requestId,
-      );
-      if (existing) return existing;
-      const record = this.store.instance(id);
-      if (!record)
-        throw new ChannelRuntimeError(
-          "Channel instance was not found",
-          "not-found",
-        );
-      const driver = this.driver(record.type);
-      if (!driver.outboundTargetSchema || !driver.outboundMessageSchema)
-        throw new ChannelRuntimeError(
-          "Channel driver does not support proactive messages",
-          "conflict",
-        );
-      this.validateValue(driver.outboundTargetSchema, request.target, "target");
-      this.validateValue(
-        driver.outboundMessageSchema,
-        request.message,
-        "message",
-      );
-      const instance = this.activeChannel(id)?.instance;
-      if (!instance?.sendMessage)
-        throw new ChannelRuntimeError(
-          "Channel instance is not running",
-          "conflict",
-        );
-      const receipt = await instance.sendMessage(request);
-      this.store.recordOutboundReceipt(
-        id,
-        request.requestId,
-        receipt as unknown as JsonValue,
-      );
-      return receipt;
-    });
+    return this.delivery.send(id, request);
   }
 
   private async rebuild(record: ChannelInstanceRecord): Promise<void> {

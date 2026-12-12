@@ -4,12 +4,10 @@ import {
   AsyncRunService,
   DEFAULT_INTERACTION_REQUEST_SETTINGS,
   InteractionRequestRecord,
-  logWorkflowFinish,
-  logWorkflowStart,
   RunStore,
   toPublicRun,
   toPublicWorkflowResult,
-  WorkflowExecutionService,
+  type WorkflowLaunchService,
   launchAuthorization,
   entitledCapabilities,
   ownsResource,
@@ -74,7 +72,7 @@ const asyncRunRequestSchema = {
 export interface RunRouteDependencies {
   store: RunStore;
   asyncRuns: AsyncRunService;
-  execution: WorkflowExecutionService;
+  launches: WorkflowLaunchService;
   workflows: () => readonly DiscoveredWorkflow[];
   access: ResourceAccess;
   authorizationTokens: LaunchAuthorizationTokens;
@@ -86,7 +84,7 @@ export function registerRunRoutes(
   app: FastifyInstance,
   dependencies: RunRouteDependencies,
 ): void {
-  const { store, asyncRuns } = dependencies;
+  const { store, asyncRuns, launches } = dependencies;
   const ownedRun = async (id: string, headers: IdentityHeaders) => {
     const viewer = dependencies.access.viewer(headers);
     const run = await store.find(id);
@@ -341,57 +339,42 @@ export function registerRunRoutes(
     "/api/runs/async",
     { schema: { body: asyncRunRequestSchema } },
     async (request, reply) => {
-      const callbackUrl = await asyncRuns.checkedCallback(
+      const callbackUrl = await asyncRuns.validateRunCallbackUrl(
         request.body.callbackUrl,
       );
       try {
-        const discovered = dependencies
-          .workflows()
-          .find((workflow) => workflow.manifest.id === request.body.workflowId);
+        const discovered = launches.find(request.body.workflowId);
         if (!discovered)
           return reply
             .status(404)
             .send(errorBody("WORKFLOW_NOT_FOUND", "Workflow was not found."));
         const permissions = discovered.manifest.permissions?.tools ?? [];
-        const run = await asyncRuns.enqueueValidated({
-          workflowReference: workflowReferenceKey(discovered),
-          input: request.body.input ?? {},
-          callbackUrl,
-          requestId: request.id,
-          debug: request.body.debug,
-          interactionRequest:
-            request.body.interactionRequest ??
-            DEFAULT_INTERACTION_REQUEST_SETTINGS,
-          permissions,
-          authorization: manualAuthorization(
-            request,
-            discovered.manifest.id,
-            permissions,
-            request.body.authorizationToken,
-          ),
-          sessionId: request.body.sessionId,
-        });
+        const run = await launches.enqueueWithValidatedCallback(
+          discovered.manifest.id,
+          request.body.input ?? {},
+          {
+            callbackUrl,
+            requestId: request.id,
+            debug: request.body.debug,
+            interactionRequest:
+              request.body.interactionRequest ??
+              DEFAULT_INTERACTION_REQUEST_SETTINGS,
+            authorization: manualAuthorization(
+              request,
+              discovered.manifest.id,
+              permissions,
+              request.body.authorizationToken,
+            ),
+            sessionId: request.body.sessionId,
+          },
+        );
         const location = `/api/runs/${run.id}`;
         return reply
           .status(202)
           .header("location", location)
           .send({ runId: run.id, status: "queued", statusUrl: location });
       } catch (error) {
-        if (error instanceof FaimulusError) throw error;
-        const actionable = actionableWorkflowError(error);
-        if (actionable)
-          throw new FaimulusError(
-            actionable.code,
-            actionable.message,
-            actionable.category ?? "unprocessable",
-            { cause: error, details: actionable.details },
-          );
-        throw new FaimulusError(
-          "WORKFLOW_FAILED",
-          "Workflow could not be loaded or queued.",
-          "unprocessable",
-          { cause: error },
-        );
+        throw manualRunError(error, "queued");
       }
     },
   );
@@ -446,51 +429,54 @@ export function registerRunRoutes(
     { schema: { body: runRequestSchema } },
     async (request, reply) => {
       try {
-        const discovered = dependencies
-          .workflows()
-          .find((workflow) => workflow.manifest.id === request.body.workflowId);
+        const discovered = launches.find(request.body.workflowId);
         if (!discovered)
           return reply
             .status(404)
             .send(errorBody("WORKFLOW_NOT_FOUND", "Workflow was not found."));
         const permissions = discovered.manifest.permissions?.tools ?? [];
-        logWorkflowStart(request.log, discovered.flowPath, discovered.workflow);
-        const result = await dependencies.execution.run(
-          discovered.workflow,
+        const result = await launches.execute(
+          discovered.manifest.id,
           request.body.input === undefined ? {} : request.body.input,
-          request.log,
-          permissions,
-          manualAuthorization(
-            request,
-            discovered.manifest.id,
-            permissions,
-            request.body.authorizationToken,
-          ),
-          false,
-          undefined,
-          request.body.sessionId,
+          {
+            logger: request.log,
+            authorization: manualAuthorization(
+              request,
+              discovered.manifest.id,
+              permissions,
+              request.body.authorizationToken,
+            ),
+            sessionId: request.body.sessionId,
+            mapExecutionError: (error) => manualRunError(error, "executed"),
+          },
         );
-        logWorkflowFinish(request.log, discovered.flowPath, result);
         return toPublicWorkflowResult(result, {
           includeDiagnostics: process.env.NODE_ENV !== "production",
         });
       } catch (error) {
-        if (error instanceof FaimulusError) throw error;
-        const actionable = actionableWorkflowError(error);
-        if (actionable)
-          throw new FaimulusError(
-            actionable.code,
-            actionable.message,
-            actionable.category ?? "unprocessable",
-            { cause: error, details: actionable.details },
-          );
-        throw new FaimulusError(
-          "WORKFLOW_FAILED",
-          "Workflow could not be loaded or executed.",
-          "unprocessable",
-          { cause: error },
-        );
+        throw manualRunError(error, "executed");
       }
     },
+  );
+}
+
+function manualRunError(
+  error: unknown,
+  operation: "queued" | "executed",
+): FaimulusError {
+  if (error instanceof FaimulusError) return error;
+  const actionable = actionableWorkflowError(error);
+  if (actionable)
+    return new FaimulusError(
+      actionable.code,
+      actionable.message,
+      actionable.category ?? "unprocessable",
+      { cause: error, details: actionable.details },
+    );
+  return new FaimulusError(
+    "WORKFLOW_FAILED",
+    `Workflow could not be loaded or ${operation}.`,
+    "unprocessable",
+    { cause: error },
   );
 }

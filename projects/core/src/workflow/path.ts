@@ -1,8 +1,13 @@
 import type { DiscoveredWorkflow } from "./manifest";
 
+/** Groups all durable run references for a workflow within the same source. */
+export function workflowReferencePrefix(workflow: DiscoveredWorkflow): string {
+  return `${encodeURIComponent(workflow.origin.sourceId)}:${encodeURIComponent(workflow.manifest.id)}:`;
+}
+
 /** Returns the durable, source-qualified key used by queued workflow runs. */
 export function workflowReferenceKey(workflow: DiscoveredWorkflow): string {
-  const reference = `${encodeURIComponent(workflow.origin.sourceId)}:${encodeURIComponent(workflow.manifest.id)}:${workflow.sourceRelativeFlowPath}`;
+  const reference = `${workflowReferencePrefix(workflow)}${workflow.sourceRelativeFlowPath}`;
   return workflow.runtimeSnapshotId
     ? `${reference}?snapshot=${encodeURIComponent(workflow.runtimeSnapshotId)}`
     : reference;

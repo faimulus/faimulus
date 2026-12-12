@@ -21,16 +21,19 @@ import type {
 } from "./contracts";
 import {
   WorkflowToolset,
-  buildResult,
   callContextTool,
+  createWorkflowNodeRunner,
+  invokeWorkflow,
+  runBuiltInWorkflow,
+} from "./run-workflow";
+import {
+  buildResult,
   completeNodeOutput,
   failureEnvelope,
   failureEnvelopeFromError,
-  invokeWorkflow,
-  runBuiltInWorkflow,
-  runExplicitAgentWorkflow,
   validateJsonSchema,
-} from "./run-workflow";
+} from "./execution-result";
+import { runRoutedWorkflow } from "./routed-workflow";
 import { requiresRoutedTraversal } from "./execution-mode";
 import { initializeWorkflowState } from "./state";
 import { initializeResourceCache } from "./resources";
@@ -288,13 +291,20 @@ async function continueWorkflow(
   const workflows = options.workflowCatalog ?? new WorkflowCatalog();
   const toolsets = new ToolsetCatalog(options.toolsetCatalog?.entries());
   toolsets.register("workflow", new WorkflowToolset(workflows));
-  return runExplicitAgentWorkflow(
+  const routedOptions = { ...options, context };
+  const nodeRunner = createWorkflowNodeRunner(
     workflow,
-    context.input,
-    { ...options, context },
+    context,
+    routedOptions,
     registry,
     options.modelCatalog ?? new AiModelCatalog(),
     toolsets,
+  );
+  return runRoutedWorkflow(
+    workflow,
+    context.input,
+    routedOptions,
+    nodeRunner,
     validateWorkflow(workflow, registry),
     context,
     next.to,
