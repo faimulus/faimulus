@@ -21,6 +21,7 @@ export interface ChannelPermissionProfile {
   permissionIds: string[] | null;
   sharedPermissionIds: string[];
   sharedPermissions: SharedPermission[];
+  allowWithoutConsent: string[];
 }
 
 /** Persisted representation of channel instance. */
@@ -62,11 +63,12 @@ export interface ChannelStore {
     workflowId: string,
     permissionIds: readonly string[] | null,
     sharedPermissionIds?: readonly string[],
+    allowWithoutConsent?: readonly string[],
   ): void;
   deletePermissionProfile(
     instanceId: string,
     workflowId: string,
-    allowSharedReset?: boolean,
+    allowProtectedReset?: boolean,
   ): void;
   scopedStore(instanceId: string): ScopedChannelStore;
   scopedSecrets(instanceId: string): ScopedChannelSecretStore;
@@ -193,7 +195,18 @@ export class SqliteChannelStore implements ChannelStore {
     workflowId: string,
     permissionIds: readonly string[] | null,
     sharedPermissionIds?: readonly string[],
+    allowWithoutConsent?: readonly string[],
   ): void {
+    if (
+      allowWithoutConsent?.some(
+        (tool) => tool.trim() !== tool || !/^[^/*]+\/[^/*]+$/.test(tool),
+      )
+    )
+      throw new FaimulusError(
+        "INVALID_CHANNEL_CONSENT_TOOL",
+        "Tool consent rules require exact, fully qualified tool names.",
+        "invalid-input",
+      );
     this.profileTransaction("BEGIN IMMEDIATE", () => {
       if (sharedPermissionIds !== undefined)
         this.sharedPermissions.select(
@@ -201,6 +214,23 @@ export class SqliteChannelStore implements ChannelStore {
           workflowId,
           sharedPermissionIds,
         );
+      if (allowWithoutConsent?.length) {
+        this.db
+          .prepare(
+            `INSERT INTO channel_tool_consent_profiles
+               (instance_id, workflow_id, allow_without_consent_json)
+             VALUES (?, ?, ?)
+             ON CONFLICT(instance_id, workflow_id) DO UPDATE SET
+               allow_without_consent_json = excluded.allow_without_consent_json`,
+          )
+          .run(
+            instanceId,
+            workflowId,
+            JSON.stringify([...new Set(allowWithoutConsent)]),
+          );
+      } else if (allowWithoutConsent !== undefined) {
+        this.clearConsentSelection(instanceId, workflowId);
+      }
       if (permissionIds === null) {
         this.clearManifestSelection(instanceId, workflowId);
       } else {
@@ -222,12 +252,22 @@ export class SqliteChannelStore implements ChannelStore {
   ): ChannelPermissionProfile {
     return this.profileTransaction("BEGIN", () => {
       const shared = this.sharedPermissions.forProfile(instanceId, workflowId);
+      const consent = this.db
+        .prepare(
+          `SELECT allow_without_consent_json FROM channel_tool_consent_profiles
+           WHERE instance_id = ? AND workflow_id = ?`,
+        )
+        .get(instanceId, workflowId) as
+        { allow_without_consent_json: string } | undefined;
       return {
         permissionIds: this.permissionProfile(instanceId, workflowId) ?? null,
         sharedPermissionIds: shared
           .filter(({ selected }) => selected)
           .map(({ permission }) => permission.id),
         sharedPermissions: shared.map(({ permission }) => permission),
+        allowWithoutConsent: consent
+          ? (JSON.parse(consent.allow_without_consent_json) as string[])
+          : [],
       };
     });
   }
@@ -235,20 +275,34 @@ export class SqliteChannelStore implements ChannelStore {
   deletePermissionProfile(
     instanceId: string,
     workflowId: string,
-    allowSharedReset = true,
+    allowProtectedReset = true,
   ): void {
     this.profileTransaction("BEGIN IMMEDIATE", () => {
-      if (
-        this.sharedPermissions.clear(instanceId, workflowId) &&
-        !allowSharedReset
-      )
+      const clearedShared = this.sharedPermissions.clear(
+        instanceId,
+        workflowId,
+      );
+      const clearedConsent = this.clearConsentSelection(instanceId, workflowId);
+      if (!allowProtectedReset && (clearedShared || clearedConsent))
         throw new FaimulusError(
           "CHANNEL_PERMISSION_ADMIN_REQUIRED",
-          "An administrator key is required to reset a shared selection.",
+          "An administrator key is required to reset shared selections or tool consent rules.",
           "forbidden",
         );
       this.clearManifestSelection(instanceId, workflowId);
     });
+  }
+
+  private clearConsentSelection(
+    instanceId: string,
+    workflowId: string,
+  ): boolean {
+    return !!this.db
+      .prepare(
+        `DELETE FROM channel_tool_consent_profiles
+         WHERE instance_id = ? AND workflow_id = ?`,
+      )
+      .run(instanceId, workflowId).changes;
   }
 
   private profileTransaction<T>(

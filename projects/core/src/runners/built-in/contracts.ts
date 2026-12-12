@@ -115,6 +115,8 @@ export interface RunWorkflowOptions {
   filterPermissions?: (
     permissions: readonly WorkflowCapability[],
   ) => readonly WorkflowCapability[];
+  /** Rechecks host-managed consent rules for a selected capability. */
+  channelAllows?: (tool: string, capability: WorkflowCapability) => boolean;
   toolPolicies?: ReadonlyMap<string, ToolPolicy>;
   authorization?: LaunchAuthorization;
   consentAvailable?: boolean;

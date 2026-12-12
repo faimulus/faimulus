@@ -691,6 +691,7 @@ export class WorkflowExecutionService {
       | "sequential"
       | "signal"
       | "filterPermissions"
+      | "channelAllows"
     > = {},
     context: ExecutionToolsetCatalogContext = {},
   ): Promise<WorkflowRunResult> {

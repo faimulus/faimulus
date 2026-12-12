@@ -123,6 +123,12 @@ export function migrateChannelDatabase(database: DatabaseSync): void {
       permission_ids_json TEXT NOT NULL,
       PRIMARY KEY (instance_id, workflow_id)
     );
+    CREATE TABLE IF NOT EXISTS channel_tool_consent_profiles (
+      instance_id TEXT NOT NULL REFERENCES channel_instances(id) ON DELETE CASCADE,
+      workflow_id TEXT NOT NULL,
+      allow_without_consent_json TEXT NOT NULL,
+      PRIMARY KEY (instance_id, workflow_id)
+    );
     CREATE TABLE IF NOT EXISTS channel_shared_permission_sets (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL

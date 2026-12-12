@@ -38,6 +38,8 @@ import {
   resourceOwner,
 } from "../../permissions/owner";
 import type { DiscoveredWorkflow } from "../../workflow/manifest";
+import { parseWorkflowReferenceKey } from "../../workflow/path";
+import type { ChannelPermissionProfile } from "../channels/store";
 
 export interface RunEventPublisher {
   broadcast(event: RunEvent): void;
@@ -52,6 +54,10 @@ export interface AsyncRunServiceOptions {
   approvedChannelItems?: (
     instanceId: string,
   ) => readonly { id: string; tool: string }[];
+  channelPermissionProfile?: (
+    instanceId: string,
+    workflowId: string,
+  ) => ChannelPermissionProfile;
   store: RunStore;
   eventHub: RunEventPublisher;
   execution:
@@ -110,6 +116,35 @@ export class AsyncRunService {
         included.add(tool);
         return true;
       });
+    };
+  }
+
+  private channelConsentCheck(run: AsyncRunRecord) {
+    const snapshot = run.authorization?.localChannelConsent;
+    const instanceId = run.channelInstanceId;
+    const reference = parseWorkflowReferenceKey(run.workflowReference);
+    if (!snapshot?.length || !instanceId || !reference) return undefined;
+    const allowedAtLaunch = new Set(snapshot);
+    return (tool: string, capability: WorkflowCapability): boolean => {
+      if (!allowedAtLaunch.has(tool)) return false;
+      const current = this.options.channelPermissionProfile?.(
+        instanceId,
+        reference.workflowId,
+      );
+      if (!current?.allowWithoutConsent.includes(tool)) return false;
+      // The run's existing permissions are checked first. Do not use consent
+      // rules to auto-approve a manifest or shared selection since removed.
+      if (capability.id.startsWith("shared:"))
+        return current.sharedPermissionIds.includes(
+          capability.id.slice("shared:".length),
+        );
+      // Direct assignments are already rechecked by channelPermissionFilter.
+      return (
+        capability.id.startsWith("channel-shared:") ||
+        capability.required !== false ||
+        current.permissionIds === null ||
+        current.permissionIds.includes(capability.id)
+      );
     };
   }
 
@@ -471,6 +506,7 @@ export class AsyncRunService {
           normalizedResponse,
           {
             filterPermissions,
+            channelAllows: this.channelConsentCheck(claimed.run),
             sequential: claimed.run.debug,
             signal: controller.signal,
             beforeNode: async (nodeId) => {
@@ -692,6 +728,7 @@ export class AsyncRunService {
       if (!run.nodeStates[node.id])
         await this.publish(run.id, "node.queued", { nodeId: node.id });
     const filterPermissions = this.channelPermissionFilter(run);
+    const channelAllows = this.channelConsentCheck(run);
     const permissions = filterPermissions?.(run.permissions) ?? run.permissions;
     let result: WorkflowRunResult;
     try {
@@ -729,11 +766,13 @@ export class AsyncRunService {
           return runWorkflow(workflow, run.input, {
             ...base,
             // Remote execution cannot recheck host-owned approvals mid-run.
-            externalExecutionBroker: filterPermissions
-              ? undefined
-              : base.externalExecutionBroker,
+            externalExecutionBroker:
+              filterPermissions || channelAllows
+                ? undefined
+                : base.externalExecutionBroker,
             permissions: run.permissions,
             filterPermissions,
+            channelAllows,
             sequential: run.debug,
             ...(resumed
               ? {

@@ -331,6 +331,10 @@ async function composeApplication(
       parseChannelIntegrations(environment["CHANNEL_INTEGRATIONS"]),
     );
   const asyncRuns = new AsyncRunService({
+    channelPermissionProfile: channels
+      ? (instanceId, workflowId) =>
+          channels.permissionSelections(instanceId, workflowId)
+      : undefined,
     approvedChannelItems: channels
       ? (instanceId) =>
           channels.sharedPermissions.approvedForInstance(instanceId)

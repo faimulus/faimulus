@@ -113,7 +113,17 @@ async function createWorkflowContext(
             capabilityId: declared.id,
             requiresApproval:
               declared.consent === "always-ask" ||
-              (options.toolPolicies?.get(name)?.action ?? "ask") === "ask",
+              ((options.toolPolicies?.get(name)?.action ?? "ask") === "ask" &&
+                !(
+                  options.authorization?.trigger === "channel" &&
+                  !options.authorization.requireGrants &&
+                  options.channelAllows?.(name, declared) &&
+                  !capabilities.some(
+                    (item) =>
+                      item.consent === "always-ask" &&
+                      matchesTool(item.tool, name),
+                  )
+                )),
           });
       }
     }
@@ -221,6 +231,7 @@ async function executeNode(
             capabilities: effectivePermissions(options),
             hostPolicy: options.toolPolicies?.get(tool),
             authorization: options.authorization,
+            channelAllows: options.channelAllows,
           });
           await options.onPermissionDecision?.(decision, args);
           return decision;
@@ -341,11 +352,15 @@ export async function callContextTool(
       capabilities: effectivePermissions(options),
       hostPolicy: options?.toolPolicies?.get(name),
       authorization: options?.authorization,
+      channelAllows: options?.channelAllows,
     });
   let decision = evaluate();
   await options?.onPermissionDecision?.(decision, args);
   // Publishing the audit event can yield to a concurrent approval change.
-  if (decision.action === "allow" && options?.filterPermissions)
+  if (
+    decision.action === "allow" &&
+    (options?.filterPermissions || options?.channelAllows)
+  )
     decision = evaluate();
   if (decision.action === "deny")
     throw new ToolsetInvocationError(

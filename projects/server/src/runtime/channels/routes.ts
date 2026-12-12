@@ -58,6 +58,7 @@ interface PermissionProfileParams {
 interface PermissionProfileBody {
   permissionIds: string[] | null;
   sharedPermissionIds?: string[];
+  allowWithoutConsent?: string[];
 }
 
 const jsonObjectSchema = {
@@ -348,20 +349,26 @@ export function registerChannelHostRoutes(
               items: { type: "string" },
             },
             sharedPermissionIds: { type: "array", items: { type: "string" } },
+            allowWithoutConsent: { type: "array", items: { type: "string" } },
           },
         },
       },
     },
     async (request, reply) => {
       const { id, workflowId } = request.params;
-      const { permissionIds, sharedPermissionIds } = request.body;
-      if (sharedPermissionIds !== undefined && !isAdmin(request))
+      const { permissionIds, sharedPermissionIds, allowWithoutConsent } =
+        request.body;
+      if (
+        (sharedPermissionIds !== undefined ||
+          allowWithoutConsent !== undefined) &&
+        !isAdmin(request)
+      )
         return reply
           .status(403)
           .send(
             errorBody(
               "CHANNEL_PERMISSION_ADMIN_REQUIRED",
-              "An administrator key is required to change a shared selection.",
+              "An administrator key is required to change shared selections or tool consent rules.",
             ),
           );
       options.client.setPermissionProfile(
@@ -369,13 +376,17 @@ export function registerChannelHostRoutes(
         workflowId,
         permissionIds,
         sharedPermissionIds,
+        allowWithoutConsent,
       );
-      return sharedPermissionIds === undefined
-        ? { permissionIds }
-        : {
-            permissionIds,
-            sharedPermissionIds: [...new Set(sharedPermissionIds)],
-          };
+      return {
+        permissionIds,
+        ...(sharedPermissionIds !== undefined && {
+          sharedPermissionIds: [...new Set(sharedPermissionIds)],
+        }),
+        ...(allowWithoutConsent !== undefined && {
+          allowWithoutConsent: [...new Set(allowWithoutConsent)],
+        }),
+      };
     },
   );
   app.delete<{ Params: PermissionProfileParams }>(

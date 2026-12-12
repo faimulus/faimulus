@@ -45,6 +45,8 @@ export interface LaunchAuthorization {
   parentRunId?: string;
   /** Scheduled executions cannot override the verified entitlement with host defaults or approval. */
   requireGrants?: boolean;
+  /** Exact consent rules present at a local channel launch; current rules must still match. */
+  localChannelConsent?: readonly string[];
   issuedAt: string;
 }
 
@@ -57,6 +59,7 @@ export type PermissionReason =
   | "GRANT_SCOPE_MISMATCH"
   | "GRANT_REQUIRED"
   | "GRANT_MATCHED"
+  | "CHANNEL_CONSENT_ALLOWED"
   | "POLICY_ALLOWED";
 
 /** Auditable result of evaluating all permission layers for one call. */

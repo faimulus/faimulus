@@ -50,7 +50,8 @@ export function matchesTool(
  * 2. Host policy is authoritative for hard-deny. If the host says "deny", the
  *    call is denied even when the workflow declared the tool.
  * 3. If neither side requires consent and the launch does not require grants,
- *    the call is allowed.
+ *    the call is allowed. A current local channel rule may satisfy host "ask",
+ *    but not manifest "always-ask" or mandatory launch grants.
  * 4. Otherwise, launch authorization grants are checked for the matching
  *    capability/tool pair, then narrowed by optional argument schema.
  * 5. A matching grant allows the call. When launch grants are mandatory,
@@ -66,6 +67,7 @@ export function evaluateToolPermission(values: {
   capabilities: readonly WorkflowCapability[];
   hostPolicy?: ToolPolicy;
   authorization?: LaunchAuthorization;
+  channelAllows?: (tool: string, capability: WorkflowCapability) => boolean;
 }): PermissionDecision {
   const hostAction = values.hostPolicy?.action ?? "ask";
   const capability = values.capabilities.find(
@@ -95,6 +97,26 @@ export function evaluateToolPermission(values: {
     return {
       action: "allow",
       reason: "POLICY_ALLOWED",
+      tool: values.tool,
+      capabilityId: capability.id,
+      hostAction,
+      workflowAction: "allow",
+    };
+  if (
+    values.authorization?.trigger === "channel" &&
+    !values.authorization.requireGrants &&
+    !workflowAsks &&
+    values.channelAllows?.(values.tool, capability) &&
+    !values.capabilities.some(
+      (item) =>
+        item.consent === "always-ask" &&
+        matchesTool(item.tool, values.tool) &&
+        matches(item.arguments, values.arguments),
+    )
+  )
+    return {
+      action: "allow",
+      reason: "CHANNEL_CONSENT_ALLOWED",
       tool: values.tool,
       capabilityId: capability.id,
       hostAction,

@@ -5,13 +5,18 @@ authorization boundary, and workflow input cannot supply a principal or grant.
 
 ## Decision order
 
-1. The workflow manifest must declare a matching capability.
+1. The run must have a matching active capability from the workflow manifest
+   or the channel's shared selection. Arguments must match the capability's
+   scope.
 2. A host policy of `deny` rejects the call. Missing host policy defaults to
    `ask`.
 3. `always-ask` in the workflow can tighten an `allow` host policy.
-4. A host-issued launch grant may satisfy `ask` when its capability ID, fully
+4. A [local channel consent rule](../reference/http-api.md#allow-a-tool-call-without-confirmation)
+   can satisfy host `ask` for an already available tool, but cannot override
+   `always-ask` or mandatory launch grants.
+5. A host-issued launch grant may satisfy `ask` when its capability ID, fully
    qualified tool name, and argument JSON Schema all match.
-5. Otherwise the runtime requests exact-call consent, or returns
+6. Otherwise the runtime requests exact-call consent, or returns
    `CONSENT_REQUIRED` when the launch has no response route.
 
 Common deny and ask reasons include:

@@ -100,6 +100,7 @@ export class LocalFaimulusClient implements FaimulusClient {
     workflowId: string,
     permissionIds: readonly string[] | null,
     sharedPermissionIds?: readonly string[],
+    allowWithoutConsent?: readonly string[],
   ): void {
     this.requireInstance(channelInstanceId);
     const workflow = this.workflow(workflowId);
@@ -112,6 +113,7 @@ export class LocalFaimulusClient implements FaimulusClient {
       workflowId,
       permissionIds,
       sharedPermissionIds,
+      allowWithoutConsent,
     );
   }
 
@@ -152,13 +154,13 @@ export class LocalFaimulusClient implements FaimulusClient {
   deletePermissionProfile(
     channelInstanceId: string,
     workflowId: string,
-    allowSharedReset = true,
+    allowProtectedReset = true,
   ): void {
     this.requireInstance(channelInstanceId);
     this.options.channelStore.deletePermissionProfile(
       channelInstanceId,
       workflowId,
-      allowSharedReset,
+      allowProtectedReset,
     );
   }
 
@@ -249,11 +251,16 @@ export class LocalFaimulusClient implements FaimulusClient {
         request.interactionRequest ??
         DEFAULT_CHANNEL_INTERACTION_REQUEST_SETTINGS,
       permissions,
-      authorization: launchAuthorization({
-        trigger: "channel",
-        principal: this.principal(channelInstanceId),
-        capabilities: permissions,
-      }),
+      authorization: {
+        ...launchAuthorization({
+          trigger: "channel",
+          principal: this.principal(channelInstanceId),
+          capabilities: permissions,
+        }),
+        ...(profile.allowWithoutConsent.length && {
+          localChannelConsent: profile.allowWithoutConsent,
+        }),
+      },
     });
     return { runId: run.id, status: run.status };
   }

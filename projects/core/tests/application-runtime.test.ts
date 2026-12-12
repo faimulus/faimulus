@@ -10,6 +10,7 @@ import type {
 } from "@faimulus/driver-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFaimulusApplication } from "../src/application";
+import { createToolsetCatalogFromStdioMcp } from "../src/toolsets/mcp/stdio";
 import {
   AiModelCatalog,
   InMemoryWorkflowCheckpointStore,
@@ -494,6 +495,7 @@ connections:
         permissionIds: ["read"],
         sharedPermissionIds: [],
         sharedPermissions: [],
+        allowWithoutConsent: [],
       });
       expect(
         migrated.permissionSelections("support", "other").permissionIds,
@@ -518,7 +520,13 @@ connections:
       const {
         sharedPermissions: [item],
       } = migrated.permissionSelections("support", "echo");
-      migrated.setPermissionProfile("support", "echo", null, [item.id]);
+      migrated.setPermissionProfile(
+        "support",
+        "echo",
+        null,
+        [item.id],
+        ["calendar/read"],
+      );
       migrated.close();
 
       const reopened = new SqliteChannelStore(filename, key);
@@ -527,6 +535,7 @@ connections:
           permissionIds: null,
           sharedPermissionIds: [item.id],
           sharedPermissions: [item],
+          allowWithoutConsent: ["calendar/read"],
         });
         expect(
           reopened.sharedPermissions.approvedForInstance("support"),
@@ -541,6 +550,9 @@ connections:
         expect(
           reopened.permissionSelections("support", "echo").sharedPermissionIds,
         ).toEqual([]);
+        expect(
+          reopened.permissionSelections("support", "echo").allowWithoutConsent,
+        ).toEqual([]);
         expect(reopened.sharedPermissions.forInstance("support")).toEqual([]);
         expect(
           reopened.sharedPermissions.approvedForInstance("support"),
@@ -550,6 +562,246 @@ connections:
       }
     } finally {
       migrated.close();
+    }
+  });
+
+  it("skips consent only for the selected local channel and workflow, and rechecks after resume", async () => {
+    const root = await workspace();
+    const workflows = path.join(root, "workflows");
+    const clock = "workflow/current-date-time";
+    const reader = "example/example_echo";
+    const callNodes = `  - id: invoke
+    type: tool-call
+    input:
+      tool: { expr: flow.input.tool }
+      arguments: { expr: flow.input.arguments }
+`;
+    const echoManifest = await fs.readFile(
+      path.join(workflows, "echo", "manifest.yaml"),
+      "utf8",
+    );
+    const manifest =
+      echoManifest +
+      `permissions:
+  tools:
+    - id: time
+      tool: ${clock}
+`;
+    const echoFlow = `start: invoke\nnodes:\n${callNodes}connections: []\n`;
+    for (const id of ["echo", "other", "paused", "current-date-time"]) {
+      if (id !== "echo") await fs.mkdir(path.join(workflows, id));
+      const base =
+        id === "current-date-time"
+          ? echoManifest
+          : id === "echo"
+            ? manifest + "    - id: nested\n      tool: workflow/other\n"
+            : manifest;
+      const tool =
+        id === "other" || id === "current-date-time"
+          ? `tool:\n  name: ${id}\n  description: Test tool.\n  inputSchema: { type: object }\n`
+          : "";
+      const flow =
+        id === "current-date-time"
+          ? `start: now
+nodes:
+  - id: now
+    type: script
+    input: {}
+    script:
+      source:
+        content: "export async function main() { return new Date().toISOString(); }"
+connections: []
+`
+          : id === "paused"
+            ? `start: ask
+nodes:
+  - id: ask
+    type: interaction-input
+    input:
+      prompt: { value: Continue? }
+${callNodes}connections:
+  - from: ask
+    to: invoke
+`
+            : echoFlow;
+      await fs.writeFile(
+        path.join(workflows, id, "manifest.yaml"),
+        base.replace("id: echo", `id: ${id}`) + tool,
+      );
+      await fs.writeFile(path.join(workflows, id, "flow.yaml"), flow);
+    }
+    const mcp = await createToolsetCatalogFromStdioMcp([
+      {
+        name: "example",
+        command: process.execPath,
+        args: [
+          path.resolve(__dirname, "fixtures/mcp/fake-stdio-server.js"),
+          "example",
+        ],
+      },
+    ]);
+    const requests: ChannelInteractionRequest[] = [];
+    const contexts = new Map<string, ChannelDriverContext>();
+    try {
+      const app = await createFaimulusApplication({
+        workspaceSources: [source(root)],
+        runDataDir: path.join(root, "data"),
+        runDatabaseFile: ":memory:",
+        configDatabaseFile: ":memory:",
+        channelDataFile: ":memory:",
+        channelSecretKey: randomBytes(32).toString("base64"),
+        toolsetCatalog: mcp.catalog,
+        channelDrivers: [
+          {
+            type: "test",
+            displayName: "Test",
+            configSchema: { type: "object" },
+            createChannel(context) {
+              contexts.set(context.instanceId, context);
+              return {
+                async start() {},
+                async stop() {},
+                async status() {
+                  return {
+                    state: "ready",
+                    updatedAt: new Date().toISOString(),
+                  };
+                },
+                async handleInteractionRequest(request) {
+                  requests.push(request);
+                },
+              };
+            },
+          },
+        ],
+      });
+      try {
+        await app.start();
+        for (const id of ["support", "sales"])
+          await app.channelRuntime!.create({
+            id,
+            type: "test",
+            enabled: true,
+            config: {},
+          });
+        const client = app.channelClient!;
+        const set = client.sharedPermissionSets.create("MCP read");
+        await client.addSharedPermissionItem(set.id, reader);
+        client.attachSharedPermissionSet(set.id, "echo");
+        const {
+          sharedPermissions: [read],
+        } = client.permissionSelections("support", "echo");
+        client.setPermissionProfile(
+          "support",
+          "echo",
+          null,
+          [read.id],
+          [clock, reader, "workflow/other"],
+        );
+        let message = 0;
+        const submit = (
+          channel: string,
+          workflowId: string,
+          tool: string,
+          args = {},
+        ) =>
+          contexts.get(channel)!.submitMessage({
+            messageId: String(++message),
+            workflowId,
+            input: { tool, arguments: args },
+          });
+        const output = async (runId: string, value: unknown) =>
+          expect
+            .poll(() => app.stores.runs.find(runId))
+            .toMatchObject({
+              status: "success",
+              result: { finalEnvelope: { output: value } },
+            });
+        const questionFor = async (runId: string, index = 0) => {
+          const find = () =>
+            requests.filter((request) => request.runId === runId)[index];
+          await expect.poll(find).toBeDefined();
+          return find()!;
+        };
+        const expectApproval = async (runId: string) =>
+          expect((await questionFor(runId)).questions).toMatchObject([
+            { kind: "approval", toolCall: { tool: clock } },
+          ]);
+
+        await output(
+          (await submit("support", "echo", clock)).runId,
+          expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+        );
+        await output(
+          (await submit("support", "echo", reader, { value: "MCP" })).runId,
+          {
+            role: "example",
+            tool: "example_echo",
+            args: { value: "MCP" },
+          },
+        );
+        expect(requests).toEqual([]);
+        await expectApproval((await submit("sales", "echo", clock)).runId);
+        await expectApproval((await submit("support", "other", clock)).runId);
+        await expectApproval(
+          (
+            await submit("support", "echo", "workflow/other", {
+              tool: clock,
+              arguments: {},
+            })
+          ).runId,
+        );
+        const nonChannel = await app.launches.enqueue(
+          "echo",
+          { tool: clock, arguments: {} },
+          {
+            authorization: {
+              trigger: "manual",
+              grants: [],
+              issuedAt: new Date().toISOString(),
+            },
+            requestId: "web-chat",
+            interactionRequest: { private: false, broadcasted: false },
+          },
+        );
+        await expect
+          .poll(() => app.stores.runs.find(nonChannel.id))
+          .toMatchObject({
+            status: "suspended",
+            result: {
+              finalEnvelope: {
+                request: {
+                  questions: [{ kind: "approval", toolCall: { tool: clock } }],
+                },
+              },
+            },
+          });
+
+        client.setPermissionProfile("support", "paused", null, undefined, [
+          clock,
+        ]);
+        const resolve = (request: ChannelInteractionRequest) =>
+          contexts
+            .get("support")!
+            .resolveInteractionRequest(request.requestId, "yes");
+        const stillAllowed = await submit("support", "paused", clock);
+        await expect(
+          resolve(await questionFor(stillAllowed.runId)),
+        ).resolves.toMatchObject({ status: "success" });
+        const paused = await submit("support", "paused", clock);
+        const prompt = await questionFor(paused.runId);
+        client.deletePermissionProfile("support", "paused");
+        await expect(resolve(prompt)).resolves.toMatchObject({
+          status: "suspended",
+        });
+        expect((await questionFor(paused.runId, 1)).questions).toMatchObject([
+          { kind: "approval", toolCall: { tool: clock } },
+        ]);
+      } finally {
+        await app.close();
+      }
+    } finally {
+      await mcp.close();
     }
   });
 
@@ -596,7 +848,7 @@ toolsets:
     label: Test
     enabled: false
     provider: { type: mcp-streamable-http, endpointUrl: "https://example.invalid/mcp" }
-    policies: { read: ask, denied: deny, scoped: allow }
+    policies: { read: ask, denied: deny, scoped: ask }
   calendar:
     label: Calendar
     enabled: true
@@ -726,7 +978,11 @@ toolsets:
         "test/scoped",
         "wild/read",
       ]);
-      client.setPermissionProfile("support", "echo", [], ids);
+      client.setPermissionProfile("support", "echo", [], ids, [
+        "test/denied",
+        "test/scoped",
+        "wild/read",
+      ]);
       const allowed = await submit("selected");
       const approval = await approvalFor(allowed.runId);
       expect(approval.questions).toMatchObject([

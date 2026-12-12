@@ -241,10 +241,18 @@ Use an exact registered `<toolset>/<tool>` or `workflow/<tool-name>`; the latter
 
 For Faimy's per-channel editor, use `GET /api/channels/host/workflows` to list published workflows and their active manifest `permissions: [{id,tool,optional}]`. Then use `GET /api/channels/host/instances/:id/workflows/:workflowId/permission-profile` for the selected channel and workflow:
 
+```http
+GET /api/channels/host/instances/support/workflows/briefing/permission-profile HTTP/1.1
+Authorization: Bearer <channel-permission-admin-key>
+```
+
+Example `200` response:
+
 ```json
 {
   "permissionIds": null,
   "sharedPermissionIds": [],
+  "allowWithoutConsent": [],
   "sharedPermissions": [
     {
       "id": "<profile-permission-id>",
@@ -265,9 +273,35 @@ Content-Type: application/json
 {"permissionIds":null,"sharedPermissionIds":["<profile-permission-id>"]}
 ```
 
-The `200` response echoes the saved selections: `{"permissionIds":null,"sharedPermissionIds":["<profile-permission-id>"]}`. Use `permissionIds: []` to disable the explicitly optional manifest permissions, or `null` to restore manifest defaults. Omitting `sharedPermissionIds` leaves the shared selection unchanged; use `[]` to clear it. An invalid ID returns `400` without changing either selection. After a stale shared ID error, reload the profile catalog rather than reusing the old ID. An authorized DELETE on the same path clears both layers and returns `204`.
+PUT requires `permissionIds` (array of manifest IDs or `null`) and accepts optional `sharedPermissionIds` and `allowWithoutConsent` arrays. The `200` response echoes `permissionIds` and only the optional fields supplied in the request, with duplicates removed from those optional arrays. Use `permissionIds: []` to disable the explicitly optional manifest permissions, or `null` to restore manifest defaults. Omitting an optional field keeps its saved value; use `[]` to clear it. An invalid selection or consent rule returns `400` without changing the profile. After a stale shared ID error, reload the profile catalog rather than reusing the old ID. An authorized DELETE on the same path clears all profile fields and returns `204`; it does not change direct Shared Tool Set assignments.
 
-Without resource isolation, the application API key works for profile GET, manifest-only PUT, and DELETE of a profile with no shared selection. Shared PUT and DELETE of a profile with a shared selection require the separate administrator key; the application key receives `403` for those changes. With isolation enabled, the application key cannot manage local channel profiles.
+#### Allow a tool call without confirmation
+
+`allowWithoutConsent` is a list of exact, case-sensitive, fully qualified tool names for the channel instance and workflow in the path. Each entry is an `allow` rule for consent only. Use `workflow/<published-tool-name>` for a workflow tool and `<toolset>/<tool>` for an MCP tool. Bare names and wildcards return `400 INVALID_CHANNEL_CONSENT_TOOL`.
+
+For example, if the briefing workflow already has access to `workflow/current-date-time`, allow calls without confirmation on the `support` instance:
+
+```http
+PUT /api/channels/host/instances/support/workflows/briefing/permission-profile HTTP/1.1
+Authorization: Bearer <channel-permission-admin-key>
+Content-Type: application/json
+
+{"permissionIds":null,"allowWithoutConsent":["workflow/current-date-time"]}
+```
+
+The `200` response echoes that body. This field replaces the full list: to remove one rule, send the remaining names. To remove the only rule without resetting the rest of the profile:
+
+```http
+PUT /api/channels/host/instances/support/workflows/briefing/permission-profile HTTP/1.1
+Authorization: Bearer <channel-permission-admin-key>
+Content-Type: application/json
+
+{"permissionIds":null,"allowWithoutConsent":[]}
+```
+
+In both examples, `null` preserves the default manifest behavior; send the current `permissionIds` instead if the profile has a custom selection to retain. The rule does not make a tool available or override argument scopes, host `deny`, manifest `consent: always-ask`, or MCP identity and connection requirements. Manifest declarations still take precedence over shared selections. The rule applies only to local runs of the selected workflow, not nested workflows, external channel integrations, or web chat. Faimulus rechecks the rule at invocation, including after a run resumes; it does not create a reusable approval grant.
+
+Without resource isolation, the application API key works for profile GET, manifest-only PUT, and DELETE when there are no shared selections or consent rules. PUT with either optional field (including an empty array), and DELETE of a profile with a shared selection or consent rule, require the channel permission administrator key; the application key receives `403` for those changes. With isolation enabled, the application key cannot manage local channel profiles.
 
 ### Direct Shared Tool Set assignments to channel instances
 

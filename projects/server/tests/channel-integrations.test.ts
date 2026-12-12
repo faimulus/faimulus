@@ -155,6 +155,7 @@ describe("channel integration API", () => {
       permissionIds: null,
       sharedPermissionIds: [],
       sharedPermissions: [],
+      allowWithoutConsent: [],
     });
     const saved = await app.inject({
       method: "PUT",
@@ -167,6 +168,7 @@ describe("channel integration API", () => {
       permissionIds: [],
       sharedPermissionIds: [],
       sharedPermissions: [],
+      allowWithoutConsent: [],
     });
     const invalid = await app.inject({
       method: "PUT",
@@ -182,6 +184,7 @@ describe("channel integration API", () => {
       permissionIds: [],
       sharedPermissionIds: [],
       sharedPermissions: [],
+      allowWithoutConsent: [],
     });
     expect(
       (await app.inject({ method: "DELETE", url, headers })).statusCode,
@@ -190,6 +193,7 @@ describe("channel integration API", () => {
       permissionIds: null,
       sharedPermissionIds: [],
       sharedPermissions: [],
+      allowWithoutConsent: [],
     });
     expect(starts).toEqual(["support"]);
     await app.close();
@@ -419,6 +423,7 @@ tool:
           permissionIds: string[] | null;
           sharedPermissionIds: string[];
           sharedPermissions: { id: string; tool: string; set: typeof set }[];
+          allowWithoutConsent: string[];
         }>();
       const readId = async (url: string) =>
         (await getProfile(url)).sharedPermissions.find(
@@ -549,6 +554,61 @@ tool:
       });
       expect((await request("DELETE", setUrl)).statusCode).toBe(204);
       expect((await getProfile(other)).sharedPermissions).toEqual([]);
+
+      const rule = {
+        permissionIds: [],
+        allowWithoutConsent: ["workflow/list_today_events"],
+      };
+      expect((await request("PUT", support, rule, webhook)).statusCode).toBe(
+        403,
+      );
+      expect((await request("PUT", support, rule)).json()).toEqual(rule);
+      expect(
+        (
+          await request("PUT", support, { permissionIds: null }, webhook)
+        ).json(),
+      ).toEqual({
+        permissionIds: null,
+      });
+      expect((await getProfile(support)).allowWithoutConsent).toEqual(
+        rule.allowWithoutConsent,
+      );
+      expect((await getProfile(sales)).allowWithoutConsent).toEqual([]);
+      expect((await getProfile(other)).allowWithoutConsent).toEqual([]);
+      for (const tool of [
+        "workflow/*",
+        "*/list_today_events",
+        "workflow",
+        "workflow/a*b",
+      ]) {
+        const invalidRule = await request("PUT", support, {
+          permissionIds: [],
+          allowWithoutConsent: [tool],
+        });
+        expect(invalidRule.statusCode).toBe(400);
+        expect(invalidRule.json()).toMatchObject({
+          error: { code: "INVALID_CHANNEL_CONSENT_TOOL" },
+        });
+      }
+      expect((await getProfile(support)).permissionIds).toBeNull();
+      expect(
+        (await request("DELETE", support, undefined, webhook)).statusCode,
+      ).toBe(403);
+      expect((await getProfile(support)).allowWithoutConsent).toEqual(
+        rule.allowWithoutConsent,
+      );
+
+      const removeRule = { permissionIds: null, allowWithoutConsent: [] };
+      expect(
+        (await request("PUT", support, removeRule, webhook)).statusCode,
+      ).toBe(403);
+      expect((await request("PUT", support, removeRule)).json()).toEqual(
+        removeRule,
+      );
+      expect((await getProfile(support)).allowWithoutConsent).toEqual([]);
+      expect((await request("PUT", support, rule)).statusCode).toBe(200);
+      expect((await request("DELETE", support)).statusCode).toBe(204);
+      expect((await getProfile(support)).allowWithoutConsent).toEqual([]);
     } finally {
       await app.close();
     }
