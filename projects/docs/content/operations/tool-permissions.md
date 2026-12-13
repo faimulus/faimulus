@@ -21,7 +21,7 @@ authorization boundary, and workflow input cannot supply a principal or grant.
 
 Common deny and ask reasons include:
 
-- `TOOL_NOT_DECLARED`: the manifest does not declare the requested tool capability.
+- `TOOL_NOT_DECLARED`: the run has no active capability for the requested tool.
 - `TOOL_DENIED`: host policy explicitly denies that fully qualified tool.
 - `GRANT_SCOPE_MISMATCH`: a launch grant exists but its argument schema does not match the attempted argument payload.
 
@@ -51,10 +51,11 @@ webhook:
   request: { type: json }
 ```
 
-Webhook access is protected uniformly with the configured `APPLICATION_API_KEY`
-bearer token, not with per-manifest authorization grants. Workflow-as-tool
-calls receive no parent grants unless the parent capability explicitly
-delegates named child capability IDs.
+Webhook access is protected with the configured `APPLICATION_API_KEY` bearer
+token without resource isolation and requires an authenticated user or service
+principal with [resource isolation](./security-and-recovery.md#identity-and-ownership).
+Workflow-as-tool calls receive no parent grants unless the parent capability
+explicitly delegates named child capability IDs.
 
 ## Trusted identities
 

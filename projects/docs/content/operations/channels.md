@@ -68,4 +68,5 @@ before an approval, but not for the pending tool call. Revocation applies to
 subsequent requests; it does not retract a response already sent. Use workflows
 that keep personal tool output in the private chat, not ones that publish it
 to shared destinations or shared named memory. The [Faimy API](../reference/http-api#faimy-link-a-private-whatsapp-sender)
-manages pairing and consent without storing new provider credentials.
+manages pairing and consent without storing new provider credentials. If pairing
+or tool access fails, see [WhatsApp personal MCP troubleshooting](./troubleshooting#whatsapp-personal-mcp-access-fails).

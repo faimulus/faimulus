@@ -23,7 +23,7 @@ Values below are environment variables unless noted. Empty optional secrets disa
 | `CHANNEL_PERMISSION_ADMIN_KEY`     | unset                          | Separate server-side bearer token for managing shared local channel permissions; must differ from `APPLICATION_API_KEY`                 |
 | `ISOLATE_RESOURCES`                | `false`                        | Enforce ownership and private memory behind a trusted gateway                                                                           |
 | `RESOURCE_SERVICE_KEYS`            | `{}`                           | JSON map of stable service IDs to distinct bearer credentials in isolation mode                                                         |
-| `ISOLATION_ADMIN_API_KEY`          | empty                          | Separate operator key for authorization management, workflow-only reload, and local channel-host management                             |
+| `ISOLATION_ADMIN_API_KEY`          | empty                          | Separate operator key for authorization management, both reload endpoints, and local channel-host management                            |
 | `SCHEDULE_AUTHORITY_URL`           | empty                          | Faimy endpoint queried for fresh schedule authorization in isolation mode                                                               |
 | `SCHEDULE_AUTHORITY_TOKEN`         | empty                          | Dedicated bearer credential used when calling the schedule authority                                                                    |
 | `HTTP_ALLOWED_PRIVATE_HOSTS`       | empty                          | Comma-separated hostnames that HTTP request nodes may access on private networks                                                        |

@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Added an optional `signal` to `ToolCallRequest` so toolset drivers can cancel in-flight calls.
 - Added an optional `onUsage` callback to `AgentTurnRequest` so AI providers can report usage for agent turns.
 - Added optional `MemoryDriverDefinition.supportsPrivateScope` and `WorkflowMemoryTarget.owner` for private memory. Drivers that opt in must use the runtime-provided owner on every read and write to keep each owner's data separate from other owners and from unowned data.
+- Added `ChannelMessageIdentity` as an optional second argument to `ChannelDriverContext.submitMessage()` and an optional third argument to `resolveInteractionRequest()`. Added optional `handleAccountLinkMessage()` so trusted hosted WhatsApp drivers can handle account-link commands before workflow submission. Drivers that omit identity metadata keep their existing channel-only access.
 
 ## [0.1.3] - 2026-08-07
 

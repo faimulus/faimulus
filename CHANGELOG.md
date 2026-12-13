@@ -13,6 +13,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Added optional `toolName` to `GET /api/workflows` for workflows published as tools.
 - Added per-workflow permission profiles for locally hosted channel instances. Operators can select optional manifest permissions and tools from shared permission sets attached to a workflow. Shared set management uses `CHANNEL_PERMISSION_ADMIN_KEY`.
 - Added direct assignment of shared tool sets to local channel instances without attaching or republishing a workflow. Only approved items are available, and approvals are rechecked during tool discovery and invocation, including after resume.
+- Added `allowWithoutConsent` to local channel workflow profiles. Exact tool names can satisfy the host's default `ask` decision for an already granted tool, without overriding host denials, workflow `always-ask`, or mandatory launch grants.
+- Added opt-in linking of private WhatsApp senders to Faimy accounts via `WHATSAPP_PERSONAL_MCP_PROFILES`. Linked senders can use selected read-only personal MCP tools through a workflow manifest capability or a direct channel approval, subject to the instance allowlist, user consent, and host policy. The run stays channel-owned, and access is rechecked on subsequent calls and after resume.
+- Added structured diagnostics for WhatsApp personal MCP profiles, pairing, tool permissions, and provider credentials without logging pairing codes or tokens. Pairing start logs include the HTTP request ID; routine status polling skips request logging.
 - Added full workspace reload through `application.workspace.reload()` and `POST /api/workspace/reload`. Reload validates workflows, provider/model, memory and toolset configuration, and provider, memory and channel drivers before publishing. Queued, running and suspended runs retain their runtime snapshot until process restart. Only affected channel instances restart; failed cutovers try to restore them and report any unavailable instances.
 - Added opt-in resource isolation (`ISOLATE_RESOURCES=true`) for user, service and channel principals. Run controls, history, exports, interactions, schedules and WebSocket events are scoped to the authenticated owner. Private memory is partitioned by owner and requires an owner-aware driver; intentionally shared memory can opt out with `visibility: shared`.
 - Added schedule authorization in isolation mode. The server checks current workflow access and capability grants at creation and before queueing each occurrence, without needing a live user session or broadening the original consent. These runs use the built-in runner.
@@ -22,11 +25,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Breaking for core integrators:** Custom `FaimulusApplication` implementations must provide `workspace.reload()`; custom `RunStore` implementations must provide `findBySourceKey()` and honor owner filters when isolation is enabled. Custom `ChannelStore` implementations must support permission profiles, and `LocalFaimulusClient` now takes an options object with run, channel and tool-lookup dependencies.
 - External HTTP runners must advertise the `workflow-state` runtime capability to receive workflows that declare state, including supplied child workflows.
 - Enabling resource isolation does not assign owners to legacy records. Ownerless runs, interactions and schedules are not accessible through the scoped APIs, and legacy queued runs, schedule occurrences and pending callbacks are not dispatched in isolation mode.
+- In isolation mode, both workflow-only and full workspace reload require `ISOLATION_ADMIN_API_KEY`; the application key and trusted identity do not grant reload access.
+- Invalid `ASYNC_RUN_CONCURRENCY` or `ASYNC_RUN_RETENTION_DAYS` settings now stop startup with a configuration error.
+- Script nodes now run in separate workers. Inputs and outputs cross the worker boundary as data rather than live references or functions.
 
 ### Fixed
 
 - Restored the preceding output when resuming routed workflow execution so resumed nodes can read it.
 - Fixed locked workspace driver dependency installation on Windows and kept older dependency versions available to runs pinned to earlier workspace snapshots.
+- Serialized application lifecycle operations and kept retired workflow and driver generations alive until their last unfinished run or direct continuation is gone.
+- Moved asynchronous HTTP callback delivery off the workflow queue, bounded each delivery attempt to 10 seconds, and stopped counting shutdown aborts as retry attempts.
+- Enforced script node deadlines and run cancellation by terminating the script worker.
+- Applied the HTTP MCP startup timeout to both initialization steps; subsequent requests use the request timeout.
+- Fixed workflow package validation to check the proposed replacement against active workflows, including its effect on dependants and dependency cycles.
 
 ## [0.2.1] - 2026-12-03
 

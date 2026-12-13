@@ -6,7 +6,7 @@
 - `memory-file-*` reads and replaces complete UTF-8 files through configured file memories.
 - `memory-value-*` reads and writes JSON values through configured key/value drivers.
 
-Every node names an entry from `config/memories.yaml`. `scope` defaults to `named`; session scope requires the workflow call to provide a session ID and the selected driver to support it. Calls to `POST /api/runs` accept `sessionId`, webhook calls accept `x-session-id`, and channel instances use their instance ID. The fixed-file driver deliberately rejects session scope; the SQLite key-value driver supports both named and session scopes.
+Each memory node names an entry from `config/memories.yaml`. `scope` defaults to `named`; session scope requires the workflow call to provide a session ID and the selected driver to support it. Calls to `POST /api/runs` accept `sessionId`, and webhook calls accept `x-session-id`. Local channel runs normally use the instance ID; [account-linked WhatsApp runs](../operations/channels.md#personal-mcp-tools-in-whatsapp) use a separate channel-side session for each link. The fixed-file driver deliberately rejects session scope; the SQLite key-value driver supports both named and session scopes.
 
 - Async run records, events, callbacks, and checkpoints live in the server run store and follow run-retention policy where applicable.
 

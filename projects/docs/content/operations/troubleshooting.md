@@ -31,3 +31,11 @@ Compare the configured bearer tokens and fetch `/v1/capabilities` from the serve
 ## Channel is degraded
 
 Inspect the instance's diagnostics and presentation blocks, then server logs. Verify `CHANNEL_SECRET_KEY`, driver discovery paths, and the channel instance configuration. For WhatsApp, pairing state can expire and upstream protocol changes can require a driver update.
+
+## WhatsApp personal MCP access fails
+
+1. At startup, look for `WhatsApp personal MCP configuration` at info level. A loaded configuration lists instance IDs and tool counts. If the profile did not load, check [the instance configuration](./channels#personal-mcp-tools-in-whatsapp) and whether the channel store supports account linking.
+2. Look for `WhatsApp personal MCP pairing` at info level. Match a pairing start to its HTTP `x-request-id`; match a WhatsApp confirmation by `instanceId` and time. The `reason` field identifies problems such as a missing profile or unverified private sender. Successful status polling does not produce request logs.
+3. If pairing works but a tool is missing or denied, temporarily set `LOG_LEVEL=debug` and restart. Search for `WhatsApp personal MCP binding` and `WhatsApp personal MCP decision` by `runId` or `instanceId`. For `channel_permission_missing`, check the manifest capability or direct channel approval. For `consent_missing`, check the user's tool selection in Faimy. For `credentials_unavailable` or `provider_authentication_rejected`, check the user's MCP connection separately from pairing.
+
+These entries do not include pairing codes or provider tokens. They do not require `LOG_DIAGNOSTICS=true`.

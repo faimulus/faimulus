@@ -2,7 +2,7 @@
 
 ## Synchronous runs
 
-`POST /api/runs` loads a root-relative flow and holds the connection until success, failure, or suspension. This endpoint is useful for development and bounded work. The response is the core workflow result rather than a durable run record.
+`POST /api/runs` accepts a discovered `workflowId` and optional `input` and holds the connection until success, failure, or suspension. This endpoint is useful for development and bounded work. The response is the core workflow result rather than a durable run record.
 
 ## Asynchronous runs
 
@@ -32,7 +32,7 @@ Manifest response mappings turn configuration, dependency, workflow, and fallbac
 
 ## Workflow catalog
 
-`GET /api/workflows` lists every discovered workflow with its `triggers` (`webhook`, `schedule`, `tool`), whether or not it declares a webhook. `GET /api/workflows/:id/graph`, `GET /api/workflows/:id/runs`, and `GET /api/workflows/:id/runs/history` mirror the webhook equivalents for any workflow, so runs started by schedules can be found and opened through `GET /api/runs/:id`. Workflows without a webhook describe their inputs from the schedule input schema.
+`GET /api/workflows` lists every discovered workflow with its `triggers` (`webhook`, `schedule`, `tool`), whether or not it declares a webhook. An entry for a workflow published as a tool also includes its `toolName`. `GET /api/workflows/:id/graph`, `GET /api/workflows/:id/runs`, and `GET /api/workflows/:id/runs/history` mirror the webhook equivalents for any workflow, so runs started by schedules can be found and opened through `GET /api/runs/:id`. Workflows without a webhook describe their inputs from the schedule input schema.
 
 ## Synchronous webhook runs
 
@@ -40,6 +40,6 @@ Synchronous webhook calls are recorded as runs, so their graph state, events, an
 
 ## Completion callbacks
 
-Callbacks must be HTTPS, match `ASYNC_CALLBACK_ALLOWED_HOSTS`, and resolve to public addresses. Terminal bodies are HMAC-SHA256 signed in `X-Faimulus-Signature` using `ASYNC_CALLBACK_SECRET`. Delivery retries five times; polling responses expose delivery state and the last error.
+Callbacks must be HTTPS, match `ASYNC_CALLBACK_ALLOWED_HOSTS`, and resolve to public addresses. Terminal bodies are HMAC-SHA256 signed in `X-Faimulus-Signature` using `ASYNC_CALLBACK_SECRET`. Delivery runs outside the workflow queue and makes up to five attempts, each with a 10-second deadline. Polling responses expose delivery state and the last error.
 
 Queued work survives restarts and interrupted running work is requeued. Design workflow side effects for at-least-once execution.
