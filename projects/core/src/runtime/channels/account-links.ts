@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { ChannelMessageIdentity } from "@faimulus/driver-sdk";
 import { FaimulusError } from "../../errors";
+import { silentRuntimeLogger, type RuntimeLogger } from "../logging";
 import type { ChannelStore } from "./store";
 
 // Provider hints are not authority. Only these reviewed read operations may
@@ -80,7 +81,7 @@ export class ChannelAccountLinkStore {
     return { code, expiresAt: new Date(expiresAt).toISOString() };
   }
 
-  confirm(instanceId: string, senderKey: string, code: string): boolean {
+  confirm(instanceId: string, senderKey: string, code: string) {
     // Taking the challenge and inserting the link are one write transaction;
     // collisions consume the challenge but never replace an existing link.
     this.db.exec("BEGIN IMMEDIATE");
@@ -102,7 +103,8 @@ export class ChannelAccountLinkStore {
           .run(randomUUID(), instanceId, pairing.principal_id, senderKey)
           .changes;
       this.db.exec("COMMIT");
-      return Boolean(linked);
+      if (!pairing) return "code_rejected";
+      return linked ? "linked" : "already_linked";
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
@@ -180,6 +182,7 @@ export class ChannelAccountLinkStore {
     instanceId: string,
     binding: ChannelAccountBinding,
     tools: readonly PersonalMcpTool[],
+    denied: (tool: PersonalMcpTool, reason: string) => void,
   ) {
     if (!tools.length) return undefined;
     const row = this.db
@@ -191,8 +194,14 @@ export class ChannelAccountLinkStore {
       )
       .get(binding.linkId, instanceId, binding.senderKey) as
       LinkRow | undefined;
-    if (!row) return undefined;
-    return readTools(row).some((tool) => tools.includes(tool))
+    if (!row) {
+      for (const tool of tools) denied(tool, "link_unavailable");
+      return undefined;
+    }
+    const consented = readTools(row);
+    for (const tool of tools)
+      if (!consented.includes(tool)) denied(tool, "consent_missing");
+    return consented.some((tool) => tools.includes(tool))
       ? { principalId: row.principal_id }
       : undefined;
   }
@@ -205,8 +214,17 @@ export class ChannelAccountLinks {
     configuration: string,
     private readonly channels: ChannelStore,
     private readonly store: ChannelAccountLinkStore,
+    private readonly log: RuntimeLogger = silentRuntimeLogger,
   ) {
-    const parsed: unknown = JSON.parse(configuration);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(configuration);
+    } catch {
+      // The parser's error message can include part of the environment value.
+      throw new SyntaxError(
+        "WHATSAPP_PERSONAL_MCP_PROFILES is not valid JSON.",
+      );
+    }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
       throw new Error("WHATSAPP_PERSONAL_MCP_PROFILES must be a JSON object.");
     for (const [instanceId, tools] of Object.entries(parsed)) {
@@ -225,21 +243,40 @@ export class ChannelAccountLinks {
     }
   }
 
-  start(instanceId: string, principalId: string) {
-    const profile = this.profile(instanceId);
-    if (!profile.length)
+  profileSummary() {
+    return [...this.profiles].map(([instanceId, tools]) => ({
+      instanceId,
+      toolCount: tools.length,
+    }));
+  }
+
+  start(instanceId: string, principalId: string, requestId?: string) {
+    const reason = this.profileUnavailableReason(instanceId);
+    if (reason) {
+      this.logPairing(instanceId, "start", "rejected", reason, requestId);
       throw new FaimulusError(
         "WHATSAPP_PAIRING_UNAVAILABLE",
         "Personal WhatsApp access is not enabled for this instance.",
         "not-found",
       );
-    if (this.store.status(instanceId, principalId).linked)
+    }
+    if (this.store.status(instanceId, principalId).linked) {
+      this.logPairing(
+        instanceId,
+        "start",
+        "rejected",
+        "already_linked",
+        requestId,
+      );
       throw new FaimulusError(
         "WHATSAPP_ALREADY_LINKED",
         "Disconnect the existing WhatsApp link before pairing again.",
         "conflict",
       );
-    return this.store.start(instanceId, principalId);
+    }
+    const pairing = this.store.start(instanceId, principalId);
+    this.logPairing(instanceId, "start", "started", "code_issued", requestId);
+    return pairing;
   }
 
   status(instanceId: string, principalId: string) {
@@ -278,10 +315,19 @@ export class ChannelAccountLinks {
     return this.store.senderKey(instanceId, identity);
   }
 
-  binding(instanceId: string, senderKey: string) {
-    return this.profile(instanceId).length
-      ? this.store.binding(instanceId, senderKey)
-      : undefined;
+  binding(
+    instanceId: string,
+    senderKey: string,
+    unavailable?: (reason: string) => void,
+  ) {
+    const reason = this.profileUnavailableReason(instanceId);
+    if (reason) {
+      unavailable?.(reason);
+      return undefined;
+    }
+    const binding = this.store.binding(instanceId, senderKey);
+    if (!binding) unavailable?.("link_missing");
+    return binding;
   }
 
   confirm(
@@ -292,26 +338,54 @@ export class ChannelAccountLinks {
     if (!/^\/faimy-link(?:\s|$)/i.test(text.trim())) return "not-pairing";
     const code = /^\/faimy-link\s+([A-Za-z0-9_-]{22})$/i.exec(text.trim())?.[1];
     const senderKey = this.senderKey(instanceId, identity);
-    return code &&
-      senderKey &&
-      this.profile(instanceId).length &&
-      this.store.confirm(instanceId, senderKey, code)
-      ? "linked"
-      : "rejected";
+    const reason = !code
+      ? "invalid_command"
+      : !senderKey
+        ? "private_identity_missing"
+        : (this.profileUnavailableReason(instanceId) ??
+          this.store.confirm(instanceId, senderKey, code));
+    const result = reason === "linked" ? "linked" : "rejected";
+    this.logPairing(instanceId, "confirm", result, reason);
+    return result;
   }
 
   permission(
     instanceId: string,
     binding: ChannelAccountBinding,
     tools: readonly PersonalMcpTool[],
+    denied: (tool: PersonalMcpTool, reason: string) => void,
   ) {
     const profile = this.profiles.get(instanceId);
-    if (!profile?.length) return undefined;
-    return this.store.permission(
-      instanceId,
-      binding,
-      tools.filter((tool) => profile.includes(tool)),
+    const inProfile = tools.filter((tool) => {
+      if (profile?.includes(tool)) return true;
+      denied(tool, "tool_outside_instance_profile");
+      return false;
+    });
+    return this.store.permission(instanceId, binding, inProfile, denied);
+  }
+
+  private logPairing(
+    instanceId: string,
+    operation: "start" | "confirm",
+    result: "started" | "linked" | "rejected",
+    reason: string,
+    requestId?: string,
+  ) {
+    this.log.info(
+      { instanceId, operation, result, reason, requestId },
+      "WhatsApp personal MCP pairing",
     );
+  }
+
+  private profileUnavailableReason(instanceId: string) {
+    const instance = this.channels.instance(instanceId);
+    if (!instance) return "instance_not_found";
+    if (instance.type !== "whatsapp") return "wrong_channel_type";
+    if (!instance.enabled) return "instance_disabled";
+    const profile = this.profiles.get(instanceId);
+    if (!profile) return "profile_missing";
+    if (!profile.length) return "profile_empty";
+    return undefined;
   }
 
   private profile(instanceId: string): PersonalMcpTool[] {

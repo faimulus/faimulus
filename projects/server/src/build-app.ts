@@ -10,7 +10,6 @@ import {
   ConfiguredApiKey,
   type DiscoveredWorkflow,
   InteractionRequestRecord,
-  type RuntimeLogger,
   parseWorkflowReferenceKey,
   workflowReferenceKey,
 } from "@faimulus/core";
@@ -91,36 +90,18 @@ export async function buildApp(
     throw new Error(
       "CHANNEL_PERMISSION_ADMIN_KEY must differ from APPLICATION_API_KEY",
     );
-  const startupLogs: Array<{
-    level: "debug" | "info" | "warn" | "error";
-    message: string;
-    context?: Record<string, unknown>;
-  }> = [];
   const driverIssues: WorkspaceDriverIssue[] = [];
   const reloadGrantUpdater: {
     current?: (workflows: readonly DiscoveredWorkflow[]) => void;
   } = {};
   const inMemory = process.env.NODE_ENV === "test";
-  const runtimeLogTarget: { current?: RuntimeLogger } = {};
-  const runtimeLog = (
-    level: "debug" | "info" | "warn" | "error",
-    base: Record<string, unknown>,
-    context: Record<string, unknown>,
-    message: string,
-  ) => {
-    const combined = { ...base, ...context };
-    if (runtimeLogTarget.current)
-      runtimeLogTarget.current[level](combined, message);
-    else startupLogs.push({ level, message, context: combined });
-  };
-  const bufferedLogger = (
-    base: Record<string, unknown> = {},
-  ): RuntimeLogger => ({
-    debug: (context, message) => runtimeLog("debug", base, context, message),
-    info: (context, message) => runtimeLog("info", base, context, message),
-    warn: (context, message) => runtimeLog("warn", base, context, message),
-    error: (context, message) => runtimeLog("error", base, context, message),
-    child: (context) => bufferedLogger({ ...base, ...context }),
+  const app = Fastify({
+    logger: config.logger,
+    logController: new LogController({ disableRequestLogging: true }),
+    requestIdHeader: "x-request-id",
+    genReqId: () => randomUUID(),
+    bodyLimit: DEFAULT_BODY_BYTES,
+    ajv: { customOptions: { removeAdditional: false } },
   });
   const sharedApplication = await createFaimulusApplication({
     ...(buildOptions.runtime ?? {}),
@@ -144,7 +125,7 @@ export async function buildApp(
     beforeWorkflowsReloaded: (workflows) => {
       reloadGrantUpdater.current?.(workflows);
     },
-    logger: bufferedLogger(),
+    logger: app.log,
     onDriverIssue: (issue) => driverIssues.push(issue),
   });
   const discoveredWorkflows = () => sharedApplication.discoveredWorkflows;
@@ -174,22 +155,11 @@ export async function buildApp(
     await sharedApplication.close();
     throw error;
   }
-  const app = Fastify({
-    logger: config.logger,
-    logController: new LogController({ disableRequestLogging: true }),
-    requestIdHeader: "x-request-id",
-    genReqId: () => randomUUID(),
-    bodyLimit: DEFAULT_BODY_BYTES,
-    ajv: { customOptions: { removeAdditional: false } },
-  });
-  runtimeLogTarget.current = app.log;
   app.addContentTypeParser(
     /^multipart\/form-data(?:;.*)?$/i,
     { parseAs: "buffer" },
     (_request, body, done) => done(null, body),
   );
-  for (const entry of startupLogs)
-    app.log[entry.level](entry.context ?? {}, entry.message);
   for (const issue of driverIssues) logWorkspaceDriverIssue(app, issue);
 
   const runStore = sharedApplication.stores.runs;
@@ -254,7 +224,8 @@ export async function buildApp(
   const schedules = sharedApplication.scheduler;
   app.addHook("onRequest", async (request, reply) => {
     reply.header("x-request-id", request.id);
-    logRequestStart(request);
+    if (request.routeOptions.config.logRequests !== false)
+      logRequestStart(request);
     if (!access.enabled) return;
     const route = request.routeOptions.url;
     if (
@@ -278,7 +249,11 @@ export async function buildApp(
       access.viewer(request.headers);
   });
   app.addHook("onResponse", async (request, reply) => {
-    logRequestCompletion(request, reply.statusCode, reply.elapsedTime);
+    if (
+      request.routeOptions.config.logRequests !== false ||
+      reply.statusCode >= 400
+    )
+      logRequestCompletion(request, reply.statusCode, reply.elapsedTime);
   });
   app.addHook("onReady", async () => {
     await sharedApplication.start();

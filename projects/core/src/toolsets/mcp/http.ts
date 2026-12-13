@@ -139,26 +139,26 @@ class HttpMcpClient {
             "MCP_TOOL_ARGUMENTS_INVALID",
             `Arguments for MCP tool '${request.name}' do not match its input schema.`,
             "invalid-input",
-            { details: validate.errors ?? [] },
+            this.accessToken ? undefined : { details: validate.errors ?? [] },
           );
       } catch (error) {
         if (error instanceof FaimulusError) throw error;
-        const validatorError =
-          error instanceof Error ? error.message : String(error);
-        this.logger.error(
-          {
-            toolsetName: this.definition.name,
-            toolName: request.name,
-            inputSchema: schemaShape(tool.inputSchema),
-            validatorError,
-          },
-          "MCP tool input schema could not be compiled",
-        );
+        if (!this.accessToken)
+          this.logger.error(
+            {
+              toolsetName: this.definition.name,
+              toolName: request.name,
+              inputSchema: schemaShape(tool.inputSchema),
+              validatorError:
+                error instanceof Error ? error.message : String(error),
+            },
+            "MCP tool input schema could not be compiled",
+          );
         throw new FaimulusError(
           "MCP_TOOL_SCHEMA_INVALID",
           `MCP tool '${request.name}' supplied an invalid input schema.`,
           "dependency",
-          { cause: error },
+          { cause: this.accessToken ? undefined : error },
         );
       }
     }
@@ -176,17 +176,19 @@ class HttpMcpClient {
         "MCP_TOOL_EXECUTION_FAILED",
         `MCP tool '${request.name}' reported an execution error.`,
         "unprocessable",
-        {
-          details: {
-            isError: true,
-            ...(result.structuredContent !== undefined
-              ? { structuredContent: result.structuredContent }
-              : {}),
-            ...(result.content !== undefined
-              ? { content: result.content }
-              : {}),
-          },
-        },
+        this.accessToken
+          ? undefined
+          : {
+              details: {
+                isError: true,
+                ...(result.structuredContent !== undefined
+                  ? { structuredContent: result.structuredContent }
+                  : {}),
+                ...(result.content !== undefined
+                  ? { content: result.content }
+                  : {}),
+              },
+            },
       );
     return result;
   }
@@ -232,10 +234,22 @@ class HttpMcpClient {
         "MCP_PROTOCOL_ERROR",
         `MCP response id mismatch for method '${method}'.`,
         "dependency",
-        { details: { method, expectedId: id, receivedId: parsed.id } },
+        {
+          details: {
+            method,
+            expectedId: id,
+            ...(this.accessToken ? {} : { receivedId: parsed.id }),
+          },
+        },
       );
     }
     if (parsed.error) {
+      if (this.accessToken)
+        throw new FaimulusError(
+          "MCP_PROTOCOL_ERROR",
+          `MCP request '${method}' failed.`,
+          "dependency",
+        );
       const code = parsed.error.code ?? "unknown";
       const detail =
         typeof parsed.error.message === "string"
@@ -425,6 +439,7 @@ export function createLocalCredentialedMcpToolset(
   authorize: (name?: string) => Promise<string>,
   visible: (name?: string) => boolean,
   logger?: RuntimeLogger,
+  onFailure?: (code: string, name?: string) => void,
 ): Toolset {
   async function withClient<T>(
     name: string | undefined,
@@ -434,6 +449,9 @@ export function createLocalCredentialedMcpToolset(
     try {
       await client.start();
       return await operation(client);
+    } catch (error) {
+      if (error instanceof FaimulusError) onFailure?.(error.code, name);
+      throw error;
     } finally {
       await client.close();
     }

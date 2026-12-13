@@ -510,7 +510,7 @@ export class McpOAuthService {
     const contentType = response.headers.get("content-type") ?? "-";
     if (!response.ok) {
       let payload: Record<string, unknown> | undefined;
-      if (isJsonContentType(contentType)) {
+      if (grantType !== "refresh_token" && isJsonContentType(contentType)) {
         try {
           const parsed: unknown = await response.json();
           if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
@@ -532,12 +532,14 @@ export class McpOAuthService {
           clientSecretMasked: maskCredential(body.client_secret),
           status: response.status,
           contentType: safeLogValue(contentType),
-          providerError: safeProviderCode(payload?.error),
-          providerErrorDescription: safeProviderDescription(
-            payload?.error_description,
-            body,
-            context.state,
-          ),
+          ...(grantType !== "refresh_token" && {
+            providerError: safeProviderCode(payload?.error),
+            providerErrorDescription: safeProviderDescription(
+              payload?.error_description,
+              body,
+              context.state,
+            ),
+          }),
         },
         "OAuth token request failed",
       );

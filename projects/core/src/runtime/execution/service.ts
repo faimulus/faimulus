@@ -49,7 +49,12 @@ import type {
   ChannelAccountBinding,
   ChannelAccountLinks,
 } from "../channels/account-links";
-import { channelMcpToolset, type ChannelMcpCredentials } from "./channel-mcp";
+import {
+  channelMcpToolset,
+  logUnavailableChannelMcpToolsets,
+  type ChannelMcpCredentials,
+  type channelMcpDecisionLog,
+} from "./channel-mcp";
 
 export interface ExecutionToolsetCatalogContext {
   permissions?: readonly WorkflowCapability[];
@@ -59,6 +64,7 @@ export interface ExecutionToolsetCatalogContext {
   channelAccount?: {
     instanceId: string;
     binding: ChannelAccountBinding;
+    log: ReturnType<typeof channelMcpDecisionLog>;
     permissions: readonly WorkflowCapability[];
     filterPermissions: (
       permissions: readonly WorkflowCapability[],
@@ -372,6 +378,12 @@ export async function createExecutionToolsetCatalog(
     context.channelAccount &&
     context.authorization?.trigger === "channel" &&
     context.authorization.principal?.type === "channel";
+  if (channelAccess)
+    logUnavailableChannelMcpToolsets(
+      context,
+      records,
+      !!(credentials?.bearerToken && credentials.isCurrentAccessToken),
+    );
   const regularRecords = records.filter((record) => {
     if (
       !channelAccess ||
@@ -742,6 +754,7 @@ export class WorkflowExecutionService {
       | "signal"
       | "filterPermissions"
       | "channelAllows"
+      | "onPermissionDecision"
     > = {},
     context: ExecutionToolsetCatalogContext = {},
   ): Promise<WorkflowRunResult> {

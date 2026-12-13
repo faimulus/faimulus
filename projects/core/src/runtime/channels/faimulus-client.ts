@@ -4,6 +4,7 @@ import {
   type RunStore,
 } from "../runs/model";
 import { AsyncRunService } from "../runs/service";
+import type { RuntimeLogger } from "../logging";
 import { DEFAULT_CHANNEL_INTERACTION_REQUEST_SETTINGS } from "../runs/interaction-settings";
 import { interactionQuestions } from "../../workflow/interaction-response";
 import type { DiscoveredWorkflow } from "../../workflow/manifest";
@@ -26,7 +27,10 @@ import { resolveRunPermissions } from "../../permissions/run-permissions";
 import { matchesTool } from "../../permissions/evaluator";
 import { FaimulusError } from "../../errors";
 import type { ChannelStore } from "./store";
-import type { ChannelAccountLinks } from "./account-links";
+import {
+  personalMcpToolKinds,
+  type ChannelAccountLinks,
+} from "./account-links";
 
 /** Data contract describing Faimulus client. */
 export interface FaimulusClient {
@@ -59,6 +63,7 @@ export class LocalFaimulusClient implements FaimulusClient {
         toolName: string,
       ) => Promise<boolean>;
       accountLinks?: ChannelAccountLinks;
+      logger?: RuntimeLogger;
     },
   ) {}
 
@@ -220,8 +225,15 @@ export class LocalFaimulusClient implements FaimulusClient {
       return { runId: existing.id, status: existing.status };
 
     const workflow = this.workflow(request.workflowId);
+    let bindingUnavailable = senderKey ? undefined : "private_identity_missing";
     const binding = senderKey
-      ? this.options.accountLinks?.binding(channelInstanceId, senderKey)
+      ? this.options.accountLinks?.binding(
+          channelInstanceId,
+          senderKey,
+          (reason) => {
+            bindingUnavailable = reason;
+          },
+        )
       : undefined;
     const declared = workflow.manifest.permissions?.tools ?? [];
     const profile = this.options.channelStore.permissionSelections(
@@ -280,6 +292,28 @@ export class LocalFaimulusClient implements FaimulusClient {
         }),
       },
     });
+    if (
+      this.options.accountLinks &&
+      bindingUnavailable &&
+      this.options.channelStore.instance(channelInstanceId)?.type === "whatsapp"
+    ) {
+      for (const tool of personalMcpToolKinds.keys()) {
+        if (
+          !permissions.some((capability) => matchesTool(capability.tool, tool))
+        )
+          continue;
+        this.options.logger?.debug(
+          {
+            runId: run.id,
+            instanceId: channelInstanceId,
+            tool,
+            result: "unavailable",
+            reason: bindingUnavailable,
+          },
+          "WhatsApp personal MCP binding",
+        );
+      }
+    }
     return { runId: run.id, status: run.status };
   }
 

@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { Writable } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import type {
   ChannelDriverContext,
@@ -35,6 +36,25 @@ const tools = [
 ];
 const googleToken = "private-google-token";
 const youtubeToken = "private-youtube-token";
+
+function captureLogs(logLevel: string) {
+  const entries: Record<string, unknown>[] = [];
+  let output = "";
+  const logStream = new Writable({
+    write(chunk, _encoding, done) {
+      output += String(chunk);
+      entries.push(JSON.parse(String(chunk)));
+      done();
+    },
+  });
+  return {
+    logLevel,
+    logStream,
+    entries,
+    contains: (value: string) => output.includes(value),
+  };
+}
+
 let root: string | undefined;
 let app: FastifyInstance | undefined;
 
@@ -46,7 +66,59 @@ afterEach(async () => {
   app = undefined;
 });
 
+it.each([
+  [undefined, "missing"],
+  ["", "empty"],
+  ["{}", "empty"],
+])(
+  "logs the startup profile status as %s / %s",
+  async (configuration, result) => {
+    const logs = captureLogs("info");
+    app = await buildApp({
+      logLevel: logs.logLevel,
+      logStream: logs.logStream,
+      channelSecretKey: randomBytes(32).toString("base64"),
+      environment: { WHATSAPP_PERSONAL_MCP_PROFILES: configuration },
+    });
+    expect(logs.entries).toContainEqual(
+      expect.objectContaining({
+        level: 30,
+        msg: "WhatsApp personal MCP configuration",
+        result,
+      }),
+    );
+  },
+);
+
+it.each([
+  ['{"secret-config-marker"', "invalid_json"],
+  ['{"whatsapp-main":["secret-config-marker"]}', "invalid_profile"],
+])(
+  "rejects invalid profiles and logs only a safe reason (%#)",
+  async (configuration, reason) => {
+    const logs = captureLogs("info");
+    await expect(
+      buildApp({
+        logLevel: logs.logLevel,
+        logStream: logs.logStream,
+        channelSecretKey: randomBytes(32).toString("base64"),
+        environment: { WHATSAPP_PERSONAL_MCP_PROFILES: configuration },
+      }),
+    ).rejects.toThrow("WHATSAPP_PERSONAL_MCP_PROFILES");
+    expect(logs.entries).toContainEqual(
+      expect.objectContaining({
+        level: 30,
+        msg: "WhatsApp personal MCP configuration",
+        result: "invalid",
+        reason,
+      }),
+    );
+    expect(logs.contains("secret-config-marker")).toBe(false);
+  },
+);
+
 it("pairs a private sender and gates both user MCP credentials through launch and resume", async () => {
+  const logs = captureLogs("debug");
   root = await fs.mkdtemp(path.join(os.tmpdir(), "faimulus-whatsapp-account-"));
   const config = path.join(root, "config");
   await fs.mkdir(config);
@@ -182,6 +254,8 @@ connections: []
   const completions = new Map<string, ChannelRunCompletion>();
   const interactions = new Map<string, ChannelInteractionRequest>();
   const server = await buildApp({
+    logLevel: logs.logLevel,
+    logStream: logs.logStream,
     workspaceRoot: root,
     isolateResources: true,
     applicationApiKey,
@@ -195,7 +269,8 @@ connections: []
     environment: {
       WHATSAPP_PERSONAL_MCP_PROFILES: JSON.stringify({
         [instanceId]: tools,
-        "whatsapp-other": tools,
+        "whatsapp-other": [tools[1]],
+        "whatsapp-empty": [],
       }),
     },
     channelDrivers: [
@@ -223,7 +298,12 @@ connections: []
     ],
   });
   app = server;
-  for (const id of [instanceId, "whatsapp-other"]) {
+  for (const id of [
+    instanceId,
+    "whatsapp-other",
+    "whatsapp-unconfigured",
+    "whatsapp-empty",
+  ]) {
     const created = await server.inject({
       method: "POST",
       url: "/api/channels/host/instances",
@@ -234,6 +314,40 @@ connections: []
   }
   const driver = contexts.get(instanceId)!;
   const otherInstance = contexts.get("whatsapp-other")!;
+  expect(logs.entries).toContainEqual(
+    expect.objectContaining({
+      level: 30,
+      msg: "WhatsApp personal MCP configuration",
+      result: "loaded",
+      profiles: [
+        { instanceId, toolCount: 3 },
+        { instanceId: "whatsapp-other", toolCount: 1 },
+        { instanceId: "whatsapp-empty", toolCount: 0 },
+      ],
+    }),
+  );
+  for (const [id, reason] of [
+    ["whatsapp-unknown", "instance_not_found"],
+    ["whatsapp-unconfigured", "profile_missing"],
+    ["whatsapp-empty", "profile_empty"],
+  ]) {
+    const requestId = `gateway-start-${id}`;
+    const response = await server.inject({
+      method: "POST",
+      url: `/api/channels/whatsapp/${id}/account-link/start`,
+      headers: { ...alice, "X-Request-ID": requestId },
+    });
+    expect(response.statusCode).toBe(404);
+    expect(logs.entries).toContainEqual(
+      expect.objectContaining({
+        instanceId: id,
+        operation: "start",
+        result: "rejected",
+        reason,
+        requestId,
+      }),
+    );
+  }
   const auth = await server.inject({
     method: "POST",
     url: "/api/toolsets/google_calendar/oauth/start",
@@ -262,17 +376,32 @@ connections: []
     (await server.inject({ method: "POST", url: `${linkUrl}/start` }))
       .statusCode,
   ).toBe(401);
-  async function pairingCode(headers = alice) {
+  const pairingCodes: string[] = [];
+  async function pairingCode(headers = alice, url = linkUrl) {
+    const requestId = `gateway-pairing-${pairingCodes.length}`;
     const response = await server.inject({
       method: "POST",
-      url: `${linkUrl}/start`,
-      headers,
+      url: `${url}/start`,
+      headers: { ...headers, "X-Request-ID": requestId },
     });
     expect(response.statusCode).toBe(201);
     expect(response.headers["cache-control"]).toBe("no-store");
-    return `/faimy-link ${response.json().code}`;
+    expect(logs.entries).toContainEqual(
+      expect.objectContaining({
+        requestId,
+        operation: "start",
+        result: "started",
+        reason: "code_issued",
+      }),
+    );
+    const { code } = response.json<{ code: string }>();
+    pairingCodes.push(code);
+    return `/faimy-link ${code}`;
   }
   const command = await pairingCode();
+  expect(driver.handleAccountLinkMessage!("/faimy-link", sender)).toBe(
+    "rejected",
+  );
   expect(driver.handleAccountLinkMessage!(command, group)).toBe("rejected");
   expect(driver.handleAccountLinkMessage!(command)).toBe("rejected");
   expect(otherInstance.handleAccountLinkMessage!(command, sender)).toBe(
@@ -296,12 +425,32 @@ connections: []
     (await server.inject({ url: linkUrl, headers: bob })).json(),
   ).toMatchObject({ linked: false });
   expect(
-    (await server.inject({ url: linkUrl, headers: alice })).json(),
+    (
+      await server.inject({
+        url: linkUrl,
+        headers: { ...alice, "X-Request-ID": "poll-check" },
+      })
+    ).json(),
   ).toMatchObject({
     linked: true,
     allowedTools: [],
     availableTools: tools,
   });
+  expect(logs.contains("poll-check")).toBe(false);
+  for (const reason of [
+    "invalid_command",
+    "private_identity_missing",
+    "code_rejected",
+    "linked",
+    "already_linked",
+  ]) {
+    expect(logs.entries).toContainEqual(
+      expect.objectContaining({
+        operation: "confirm",
+        reason,
+      }),
+    );
+  }
 
   let messageNumber = 0;
   async function submit(
@@ -343,8 +492,33 @@ connections: []
     });
   }
 
-  expect((await completed(await submit("calendar", sender))).status).toBe(
-    "failure",
+  const missingConsent = await submit("calendar", sender);
+  expect((await completed(missingConsent)).status).toBe("failure");
+  expect(
+    logs.entries.filter(
+      ({ runId, reason, tool }) =>
+        runId === missingConsent &&
+        reason === "consent_missing" &&
+        tool === tools[0],
+    ),
+  ).toHaveLength(1);
+  const otherLinkUrl = linkUrl.replace(instanceId, "whatsapp-other");
+  expect(
+    otherInstance.handleAccountLinkMessage!(
+      await pairingCode(alice, otherLinkUrl),
+      sender,
+    ),
+  ).toBe("linked");
+  const outsideProfile = await submit("calendar", sender, otherInstance);
+  expect((await completed(outsideProfile)).status).toBe("failure");
+  expect(logs.entries).toContainEqual(
+    expect.objectContaining({
+      level: 20,
+      runId: outsideProfile,
+      instanceId: "whatsapp-other",
+      tool: tools[0],
+      reason: "tool_outside_instance_profile",
+    }),
   );
   expect((await setTools(["youtube/*"])).statusCode).toBe(400);
   expect((await setTools(["youtube/delete_watch"])).statusCode).toBe(400);
@@ -485,6 +659,14 @@ connections: []
     sender,
   );
   expect((await completed(revokedAssignment.runId)).status).toBe("failure");
+  expect(
+    logs.entries.filter(({ runId }) => runId === revokedAssignment.runId),
+  ).toContainEqual(
+    expect.objectContaining({
+      tool: tools[1],
+      reason: "channel_permission_missing",
+    }),
+  );
 
   const revokedProfile = await pending(await submit("youtube", sender));
   async function selectYoutubePermissions(permissionIds: string[] | null) {
@@ -503,6 +685,14 @@ connections: []
     sender,
   );
   expect((await completed(revokedProfile.runId)).status).toBe("failure");
+  expect(
+    logs.entries.filter(({ runId }) => runId === revokedProfile.runId),
+  ).toContainEqual(
+    expect.objectContaining({
+      tool: tools[2],
+      reason: "workflow_permission_missing",
+    }),
+  );
   await selectYoutubePermissions(null);
 
   const revokedConsent = await pending(await submit("youtube", sender));
@@ -527,6 +717,14 @@ connections: []
   ).toBe(204);
   await driver.resolveInteractionRequest(revokedBearer.requestId, true, sender);
   expect((await completed(revokedBearer.runId)).status).toBe("failure");
+  expect(
+    logs.entries.filter(({ runId }) => runId === revokedBearer.runId),
+  ).toContainEqual(
+    expect.objectContaining({
+      tool: tools[2],
+      reason: "credentials_unavailable",
+    }),
+  );
 
   const revokedOAuth = await pending(await submit("events", sender));
   expect(
@@ -568,4 +766,13 @@ connections: []
     "list_watches",
     "list_calendars",
   ]);
+  for (const secret of [
+    ...pairingCodes,
+    sender.senderId,
+    applicationApiKey,
+    isolationAdminApiKey,
+    googleToken,
+    youtubeToken,
+  ])
+    expect(logs.contains(secret)).toBe(false);
 }, 20_000);

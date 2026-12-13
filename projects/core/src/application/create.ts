@@ -232,13 +232,45 @@ async function composeApplication(
     channels,
     applicationEventStore,
   } = resolveApplicationStorage(options, environment, runDataDir);
-  const channelAccountLinks = channels?.accountLinks
-    ? new ChannelAccountLinks(
-        environment["WHATSAPP_PERSONAL_MCP_PROFILES"] || "{}",
+  const personalMcpProfiles = environment["WHATSAPP_PERSONAL_MCP_PROFILES"];
+  let channelAccountLinks: ChannelAccountLinks | undefined;
+  try {
+    if (channels?.accountLinks)
+      channelAccountLinks = new ChannelAccountLinks(
+        personalMcpProfiles || "{}",
         channels,
         channels.accountLinks,
-      )
-    : undefined;
+        logger,
+      );
+  } catch (error) {
+    logger.info(
+      {
+        result: "invalid",
+        reason:
+          error instanceof SyntaxError ? "invalid_json" : "invalid_profile",
+      },
+      "WhatsApp personal MCP configuration",
+    );
+    defaultStorage?.close();
+    throw error;
+  }
+  const profiles = channelAccountLinks?.profileSummary();
+  logger.info(
+    {
+      result:
+        personalMcpProfiles === undefined
+          ? "missing"
+          : personalMcpProfiles === "" || profiles?.length === 0
+            ? "empty"
+            : profiles
+              ? "loaded"
+              : "not_loaded",
+      profiles,
+      ...(!profiles &&
+        personalMcpProfiles && { reason: "account_links_unavailable" }),
+    },
+    "WhatsApp personal MCP configuration",
+  );
   const configuration = new WorkspaceConfigurationStore(
     workspaceSources,
     environment,

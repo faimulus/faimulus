@@ -111,6 +111,7 @@ export function configureApplicationChannels({
   );
   const channelClient = new LocalFaimulusClient({
     channelId,
+    logger,
     isolateResources: options.isolateResources,
     workflows: () => current().workflows,
     asyncRuns,

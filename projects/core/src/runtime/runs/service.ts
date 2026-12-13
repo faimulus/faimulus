@@ -26,6 +26,10 @@ import type {
 } from "./model";
 import type { WorkflowExecutionService } from "../execution/service";
 import {
+  channelMcpDecisionLog,
+  logChannelMcpWorkflowDecision,
+} from "../execution/channel-mcp";
+import {
   envelopeRoute,
   logWorkflowFinish,
   logWorkflowStart,
@@ -94,7 +98,10 @@ export class AsyncRunService {
     return typeof execution === "function" ? execution(reference) : execution;
   }
 
-  private channelPermissionFilter(run: AsyncRunRecord) {
+  private channelPermissionFilter(
+    run: AsyncRunRecord,
+    log?: ReturnType<typeof channelMcpDecisionLog>,
+  ) {
     const prefix = "channel-shared:";
     const instanceId = run.channelInstanceId;
     if (
@@ -135,30 +142,53 @@ export class AsyncRunService {
             matchesTool(tool, name),
           ) &&
           !selected.includes(id)
-        )
+        ) {
+          for (const name of personalMcpToolKinds.keys())
+            if (matchesTool(tool, name))
+              log?.({
+                tool: name,
+                result: "denied",
+                reason: "workflow_permission_missing",
+              });
           return false;
+        }
         if (!id.startsWith(prefix)) return true;
-        if (included.has(tool) || current.get(id) !== tool) return false;
+        if (included.has(tool)) return false;
+        if (current.get(id) !== tool) {
+          if (isPersonalMcpTool(tool))
+            log?.({
+              tool,
+              result: "denied",
+              reason: "channel_permission_missing",
+            });
+          return false;
+        }
         included.add(tool);
         return true;
       });
     };
   }
 
-  private channelAccount(
-    run: AsyncRunRecord,
-    filterPermissions: ReturnType<AsyncRunService["channelPermissionFilter"]>,
-  ) {
-    return run.channelAccountBinding &&
+  private channelExecution(run: AsyncRunRecord) {
+    const log =
+      run.channelAccountBinding && run.channelInstanceId
+        ? channelMcpDecisionLog(this.options.log, run.id, run.channelInstanceId)
+        : undefined;
+    const filterPermissions = this.channelPermissionFilter(run, log);
+    const channelAccount =
+      run.channelAccountBinding &&
       run.channelInstanceId &&
-      filterPermissions
-      ? {
-          instanceId: run.channelInstanceId,
-          binding: run.channelAccountBinding,
-          permissions: run.permissions,
-          filterPermissions,
-        }
-      : undefined;
+      filterPermissions &&
+      log
+        ? {
+            instanceId: run.channelInstanceId,
+            binding: run.channelAccountBinding,
+            log,
+            permissions: run.permissions,
+            filterPermissions,
+          }
+        : undefined;
+    return { channelAccount, filterPermissions };
   }
 
   private channelConsentCheck(run: AsyncRunRecord) {
@@ -550,7 +580,9 @@ export class AsyncRunService {
       if (gate) this.gates.set(claimed.run.id, gate);
       const controller = new AbortController();
       this.controllers.set(claimed.run.id, controller);
-      const filterPermissions = this.channelPermissionFilter(claimed.run);
+      const { channelAccount, filterPermissions } = this.channelExecution(
+        claimed.run,
+      );
       let result: WorkflowRunResult;
       try {
         result = await this.executionFor(claimed.run.workflowReference).resume(
@@ -559,6 +591,10 @@ export class AsyncRunService {
           {
             filterPermissions,
             channelAllows: this.channelConsentCheck(claimed.run),
+            onPermissionDecision: channelAccount
+              ? (decision) =>
+                  logChannelMcpWorkflowDecision(channelAccount.log, decision)
+              : undefined,
             sequential: claimed.run.debug,
             signal: controller.signal,
             beforeNode: async (nodeId) => {
@@ -579,7 +615,7 @@ export class AsyncRunService {
               filterPermissions?.(claimed.run.permissions) ??
               claimed.run.permissions,
             authorization: claimed.run.authorization,
-            channelAccount: this.channelAccount(claimed.run, filterPermissions),
+            channelAccount,
             signal: controller.signal,
             logger: this.options.log.child({
               asyncRunId: claimed.run.id,
@@ -780,7 +816,7 @@ export class AsyncRunService {
     for (const node of workflow.nodes)
       if (!run.nodeStates[node.id])
         await this.publish(run.id, "node.queued", { nodeId: node.id });
-    const filterPermissions = this.channelPermissionFilter(run);
+    const { channelAccount, filterPermissions } = this.channelExecution(run);
     const channelAllows = this.channelConsentCheck(run);
     const permissions = filterPermissions?.(run.permissions) ?? run.permissions;
     let result: WorkflowRunResult;
@@ -804,13 +840,15 @@ export class AsyncRunService {
             run.authorization,
             true,
             toolPolicies,
-            (decision, argumentsValue) =>
-              this.publish(run.id, "permission.decision", {
+            (decision, argumentsValue) => {
+              logChannelMcpWorkflowDecision(channelAccount?.log, decision);
+              return this.publish(run.id, "permission.decision", {
                 ...decision,
                 arguments: argumentsValue,
                 trigger: run.authorization?.trigger ?? "internal",
                 principal: run.authorization?.principal,
-              }),
+              });
+            },
             run.sessionId,
             run.interactionRequest,
             controller.signal,
@@ -877,7 +915,7 @@ export class AsyncRunService {
         {
           permissions,
           authorization: run.authorization,
-          channelAccount: this.channelAccount(run, filterPermissions),
+          channelAccount,
           signal: controller.signal,
           logger: log,
         },
