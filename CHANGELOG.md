@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-13
+
 ### Added
 
 - Added opt-in, schema-validated workflow state with explicit node bindings, checkpoint persistence, and read/write metadata in workflow graphs.
@@ -138,7 +140,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Published the initial coordinated Faimulus core, server, and documentation release.
 - Added tag-driven application and driver SDK release tooling.
 
-[Unreleased]: https://github.com/faimulus/faimulus/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/faimulus/faimulus/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/faimulus/faimulus/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/faimulus/faimulus/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/faimulus/faimulus/compare/v0.1.6...v0.2.0
 [0.1.6]: https://github.com/faimulus/faimulus/compare/v0.1.5...v0.1.6
