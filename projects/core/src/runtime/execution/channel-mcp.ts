@@ -33,15 +33,20 @@ export function channelMcpToolset(
     endpoint.protocol === "https:" ||
     (endpoint.protocol === "http:" &&
       ["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname));
-  const declared = (context.permissions ?? []).filter(
-    ({ id }) => !id.startsWith("shared:") && !id.startsWith("channel-shared:"),
+  // Use the run's original grants: the general permission filter may deduplicate
+  // a direct channel approval against an equivalent workflow-shared entry.
+  // Only manifest capabilities and direct channel approvals can use personal credentials.
+  const credentialPermissions = account.permissions.filter(
+    ({ id }) => !id.startsWith("shared:"),
   );
   const available = [...personalMcpToolKinds]
     .filter(
       ([tool, kind]) =>
         kind === auth.type &&
         tool.startsWith(record.name + "/") &&
-        declared.some((capability) => matchesTool(capability.tool, tool)),
+        credentialPermissions.some((capability) =>
+          matchesTool(capability.tool, tool),
+        ),
     )
     .map(([name]) => name);
 
@@ -54,7 +59,7 @@ export function channelMcpToolset(
       current.provider.endpointUrl !== record.provider.endpointUrl
     )
       return undefined;
-    const permissions = account.filterPermissions?.(declared) ?? declared;
+    const permissions = account.filterPermissions(credentialPermissions);
     const tools = available.filter((tool) => {
       const shortName = tool.slice(record.name.length + 1);
       return (

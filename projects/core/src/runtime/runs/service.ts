@@ -149,10 +149,13 @@ export class AsyncRunService {
     run: AsyncRunRecord,
     filterPermissions: ReturnType<AsyncRunService["channelPermissionFilter"]>,
   ) {
-    return run.channelAccountBinding && run.channelInstanceId
+    return run.channelAccountBinding &&
+      run.channelInstanceId &&
+      filterPermissions
       ? {
           instanceId: run.channelInstanceId,
           binding: run.channelAccountBinding,
+          permissions: run.permissions,
           filterPermissions,
         }
       : undefined;

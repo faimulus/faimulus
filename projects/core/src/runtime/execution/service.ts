@@ -59,7 +59,8 @@ export interface ExecutionToolsetCatalogContext {
   channelAccount?: {
     instanceId: string;
     binding: ChannelAccountBinding;
-    filterPermissions?: (
+    permissions: readonly WorkflowCapability[];
+    filterPermissions: (
       permissions: readonly WorkflowCapability[],
     ) => readonly WorkflowCapability[];
   };

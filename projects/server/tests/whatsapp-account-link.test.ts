@@ -69,7 +69,7 @@ toolsets:
         tokenEndpoint: https://google.test/token
     policies:
       list_calendars: allow
-      list_events: allow
+      list_events: ask
   youtube:
     label: YouTube
     enabled: true
@@ -87,6 +87,8 @@ toolsets:
   const workflows = [
     { id: "calendar", tool: tools[0] },
     { id: "events", tool: tools[1], consent: "always-ask" },
+    { id: "calendar-from-channel", tool: tools[0], declaration: null },
+    { id: "events-from-channel", tool: tools[1], declaration: null },
     { id: "youtube", tool: tools[2], consent: "always-ask" },
     { id: "write-watch", tool: "youtube/delete_watch" },
     { id: "undeclared-watch", tool: tools[2], declaration: tools[0] },
@@ -112,13 +114,18 @@ id: ${id}
 name: ${id}
 description: Test personal MCP access
 flow: flow.yaml
-permissions:
+${
+  declaration === null
+    ? ""
+    : `permissions:
   tools:
     - id: read
       tool: ${declaration}
       required: false
       consent: ${consent}
       ${constraints}
+`
+}
 `,
     );
     await fs.writeFile(
@@ -406,6 +413,79 @@ connections: []
       "failure",
     );
 
+  const channelRequest = (
+    method: "GET" | "POST" | "PUT",
+    url: string,
+    payload?: object,
+  ) => server.inject({ method, url, headers: admin, payload });
+  const setsUrl = "/api/channels/host/shared-permission-sets";
+  const set = await channelRequest("POST", setsUrl, { name: "Calendar" });
+  expect(set.statusCode).toBe(201);
+  const { id: setId } = set.json<{ id: string }>();
+  const setUrl = `${setsUrl}/${setId}`;
+  const approvedItemIds: string[] = [];
+  for (const tool of tools.slice(0, 2)) {
+    const item = await channelRequest("POST", `${setUrl}/items`, { tool });
+    expect(item.statusCode).toBe(201);
+    approvedItemIds.push(item.json<{ id: string }>().id);
+  }
+  const calendarWorkflow = "calendar-from-channel";
+  const attached = await channelRequest(
+    "PUT",
+    `${setUrl}/workflows/${calendarWorkflow}`,
+  );
+  expect(attached.statusCode).toBe(200);
+  const calendarProfile = `/api/channels/host/instances/${instanceId}/workflows/${calendarWorkflow}/permission-profile`;
+  const profile = await channelRequest("GET", calendarProfile);
+  expect(profile.statusCode).toBe(200);
+  expect(
+    (
+      await channelRequest("PUT", calendarProfile, {
+        permissionIds: null,
+        sharedPermissionIds: [profile.json().sharedPermissions[0].id],
+      })
+    ).statusCode,
+  ).toBe(200);
+  expect((await completed(await submit(calendarWorkflow, sender))).status).toBe(
+    "failure",
+  );
+
+  const assignment = `/api/channels/host/instances/${instanceId}/shared-permission-sets/${setId}`;
+  expect(
+    (await channelRequest("POST", assignment, { approvedItemIds })).statusCode,
+  ).toBe(201);
+  expect((await completed(await submit(calendarWorkflow, group))).status).toBe(
+    "failure",
+  );
+  expect((await setTools(tools.slice(1))).statusCode).toBe(200);
+  expect((await completed(await submit(calendarWorkflow, sender))).status).toBe(
+    "failure",
+  );
+  expect((await setTools(tools)).statusCode).toBe(200);
+  const inheritedCalendar = await completed(
+    await submit(calendarWorkflow, sender),
+  );
+  expect(inheritedCalendar.result?.finalEnvelope.output).toEqual(
+    calendar.result?.finalEnvelope.output,
+  );
+
+  const revokedAssignment = await pending(
+    await submit("events-from-channel", sender),
+  );
+  expect(
+    (
+      await channelRequest("PUT", `${assignment}/approvals`, {
+        approvedItemIds: [approvedItemIds[0]],
+      })
+    ).statusCode,
+  ).toBe(200);
+  await driver.resolveInteractionRequest(
+    revokedAssignment.requestId,
+    true,
+    sender,
+  );
+  expect((await completed(revokedAssignment.runId)).status).toBe("failure");
+
   const revokedProfile = await pending(await submit("youtube", sender));
   async function selectYoutubePermissions(permissionIds: string[] | null) {
     const response = await server.inject({
@@ -483,5 +563,9 @@ connections: []
   expect((await setTools(tools)).statusCode).toBe(200);
   await driver.resolveInteractionRequest(revokedLink.requestId, true, sender);
   expect((await completed(revokedLink.runId)).status).toBe("failure");
-  expect(calls).toHaveLength(2);
+  expect(calls.map(({ name }) => name)).toEqual([
+    "list_calendars",
+    "list_watches",
+    "list_calendars",
+  ]);
 }, 20_000);

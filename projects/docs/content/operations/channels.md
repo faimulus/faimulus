@@ -50,13 +50,15 @@ as a read of the authenticated user's subscriptions. Configure the Google
 connection with read-only calendar scopes.
 
 Personal access is the intersection of the instance profile, the user's
-explicit consent, the configured toolset's available tools, and the workflow's
-declared capabilities and host policy. If the channel has a workflow permission
-profile, it must also select the capability; a shared assignment alone does
-not grant access to personal credentials. The three names above are the only
-personal tools supported; pairing does not grant writes or interactive
-approval. If unlinked traffic should still use the same workflow, declare its
-personal tool capabilities as `required: false` and handle missing tools.
+explicit consent, the configured toolset's available tools, and host policy. The tool must also be declared in the
+workflow manifest or explicitly approved in a shared set assigned directly to
+the channel instance. A set attached only to a workflow cannot grant personal
+access. Manifest declarations still take precedence over direct assignments:
+if the channel uses an explicit workflow permission profile, select the
+optional manifest capability there. The three names above are the only
+personal tools supported; pairing does not grant writes or waive interactive
+approval. To also accept unlinked traffic, make any personal manifest
+capabilities optional (`required: false`) and handle missing tools.
 
 The linked run remains owned by the channel, with its own channel-side session,
 not the user's Faimy session. Personal credentials are resolved only by the
