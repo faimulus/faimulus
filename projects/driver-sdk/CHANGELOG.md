@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-13
+
 ### Added
 
 - Added an optional `signal` to `ToolCallRequest` so toolset drivers can cancel in-flight calls.
@@ -42,7 +44,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - Published the initial workspace-driver SDK with versioned provider, memory, and channel contracts.
 
-[Unreleased]: https://github.com/faimulus/faimulus/compare/driver-sdk-v0.1.3...HEAD
+[Unreleased]: https://github.com/faimulus/faimulus/compare/driver-sdk-v0.2.0...HEAD
+[0.2.0]: https://github.com/faimulus/faimulus/compare/driver-sdk-v0.1.3...driver-sdk-v0.2.0
 [0.1.3]: https://github.com/faimulus/faimulus/compare/driver-sdk-v0.1.2...driver-sdk-v0.1.3
 [0.1.2]: https://github.com/faimulus/faimulus/compare/driver-sdk-v0.1.1...driver-sdk-v0.1.2
 [0.1.1]: https://github.com/faimulus/faimulus/compare/driver-sdk-v0.1.0...driver-sdk-v0.1.1
